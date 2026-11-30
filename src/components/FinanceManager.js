@@ -10,6 +10,7 @@ import {
 import { toPng } from 'html-to-image';
 import { getQRUrl } from '../utils/qrHelper';
 import { fetchImageAsBase64 } from '../utils/qrImage';
+import * as XLSX from 'xlsx-js-style';
 
 import './FinanceManager.css';
 
@@ -1531,18 +1532,75 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
       return d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
    };
 
+   const getWorkingDaysInMonth = (record) => {
+      let month = null;
+      let year = null;
+
+      const period = String(record?.thoiluong || record?.ngaybatdau || '').trim();
+      const monthYearMatch = period.match(/(?:^|\D)(\d{1,2})\/(\d{4})(?:\D|$)/);
+      if (monthYearMatch) {
+         month = parseInt(monthYearMatch[1], 10);
+         year = parseInt(monthYearMatch[2], 10);
+      }
+
+      if (!month || !year) {
+         const date = new Date(record?.ngaylap || record?.ngaybatdau);
+         if (!isNaN(date.getTime())) {
+            month = date.getMonth() + 1;
+            year = date.getFullYear();
+         }
+      }
+
+      if (!month || !year) return 0;
+
+      let count = 0;
+      const daysInMonth = new Date(year, month, 0).getDate();
+      for (let day = 1; day <= daysInMonth; day++) {
+         const dayOfWeek = new Date(year, month - 1, day).getDay();
+         if (dayOfWeek !== 0 && dayOfWeek !== 6) count++;
+      }
+      return count;
+   };
+
    const handleExportExcel = () => {
       let headers = [];
       let mappedData = [];
       if (activeSubTab === 'phieuchi') {
          headers = ['Mã phiếu', 'Ngày lập', 'Loại', 'Hạng mục', 'Mô tả', 'Số tiền', 'Hình thức', 'Nhân viên'];
-         mappedData = data.map(i => [i.maphieuchi, formatDate(i.ngaylap), i.loaiphieu || 'Chi', i.hangmucchi, i.mota, fCur(i.chiphi), i.hinhthuc, nvMap[i.manv] || i.manv || i.nhanvien]);
+         mappedData = data.map(i => [i.maphieuchi, formatDate(i.ngaylap), i.loaiphieu || 'Chi', i.hangmucchi, i.mota, pCur(i.chiphi), i.hinhthuc, nvMap[i.manv] || i.manv || i.nhanvien]);
       } else if (activeSubTab === 'hoadon') {
-         headers = ['Mã HĐ', 'Ngày lập', 'Tên học sinh', 'Lớp', 'Người lập', 'Thời lượng', 'Hình thức', 'Tổng cộng', 'Đã thu', 'Còn nợ'];
-         mappedData = data.map(i => [i.mahd, formatDate(i.ngaylap), hvMap[i.mahv]?.tenhv || i.tenhv || i.mahv, i.tenlop, nvMap[i.manv] || i.nhanvien, i.thoiluong, i.hinhthuc, fCur(i.tongcong), fCur(i.dadong), fCur(i.conno)]);
+         headers = ['Mã HĐ', 'Ngày lập', 'Tên học sinh', 'Lớp', 'Người lập', 'Thời lượng', 'Số buổi đi học', 'Hình thức', 'Tổng cộng', 'Đã thu', 'Còn nợ'];
+         mappedData = data.map(i => [i.mahd, formatDate(i.ngaylap), hvMap[i.mahv]?.tenhv || i.tenhv || i.mahv, i.tenlop, nvMap[i.manv] || i.nhanvien, i.thoiluong, getWorkingDaysInMonth(i), i.hinhthuc, pCur(i.tongcong), pCur(i.dadong), pCur(i.conno)]);
+      } else if (activeSubTab === 'phieuthongbao') {
+         headers = ['Mã TB', 'Ngày lập', 'Tên học sinh', 'Lớp', 'Số buổi đi học', 'Tiền ăn - Ăn sáng', 'Tiền ăn - Không ăn sáng', 'Trừ ăn', 'Trừ nghỉ', 'Học phí', 'Giảm học phí', 'Phụ thu', 'Tổng cộng'];
+         mappedData = data.map(i => {
+            let mealInfo = null;
+            if (i.tienan) {
+               try { mealInfo = typeof i.tienan === 'string' ? JSON.parse(i.tienan) : i.tienan; } catch (e) { mealInfo = null; }
+            }
+            const mealName = String(mealInfo?.tierName || '').toLowerCase();
+            const mealAmount = pCur(mealInfo?.amount);
+            const hasBreakfast = mealName.includes('ăn sáng') && !mealName.includes('không');
+            const noBreakfast = mealName.includes('không') && mealName.includes('ăn sáng');
+            return [
+               i.mahd,
+               formatDate(i.ngaylap),
+               hvMap[i.mahv]?.tenhv || i.tenhv || i.mahv,
+               i.tenlop,
+               getWorkingDaysInMonth(i),
+               hasBreakfast ? mealAmount : 0,
+               noBreakfast ? mealAmount : 0,
+               pCur(i.trutienan),
+               pCur(i.tiennghiphep),
+               pCur(i.hocphi),
+               pCur(i.giamhocphi),
+               calcTotal(i.phuthu),
+               pCur(i.tongcong)
+            ];
+         });
       } else if (activeSubTab === 'nhapkho') {
          headers = ['Mã nhập', 'Ngày nhập', 'Sản phẩm', 'Nhà cung cấp', 'Nhân viên', 'Hình thức', 'Số lượng', 'Giá nhập', 'Thành tiền'];
-         mappedData = data.map(i => [i.manhapkho, formatDate(i.ngaynhap), hhMap[i.mahang] || i.mahang, i.nhacungcap, nvMap[i.manv] || i.manv, i.hinhthuc, i.soluong, fCur(i.gianhap), fCur(i.thanhtien)]);
+         mappedData = data.map(i => [i.manhapkho, formatDate(i.ngaynhap), hhMap[i.mahang] || i.mahang, i.nhacungcap, nvMap[i.manv] || i.manv, i.hinhthuc, i.soluong, pCur(i.gianhap), pCur(i.thanhtien)]);
       } else if (activeSubTab === 'billhang' || activeSubTab === 'billhanghoa') {
          headers = ['Mã Bill', 'Ngày bán', 'Khách hàng', 'Sản phẩm', 'Chiết khấu', 'Tổng thu', 'Lợi nhuận', 'Hình thức', 'Người bán'];
          mappedData = data.map(i => {
@@ -1551,20 +1609,58 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                const parsed = parseNoidung(spSummary);
                spSummary = parsed.rows.map(r => `${r[1]} (x${r[3]})`).join('; ');
             }
-            return [i.mabill, formatDate(i.ngaylap), hvMap[i.mahv]?.tenhv || i.tenhv || 'Khách vãng lai', spSummary, fCur(i.chietkhau), fCur(i.tongcong), fCur(i.loinhuan), i.hinhthuc, nvMap[i.manv] || i.nhanvien];
+            return [i.mabill, formatDate(i.ngaylap), hvMap[i.mahv]?.tenhv || i.tenhv || 'Khách vãng lai', spSummary, pCur(i.chietkhau), pCur(i.tongcong), pCur(i.loinhuan), i.hinhthuc, nvMap[i.manv] || i.nhanvien];
          });
       } else {
          alert('Chưa hỗ trợ xuất cho tab này'); return;
       }
 
-      const csvContent = '\uFEFF' + [headers.join(',')].concat(mappedData.map(row => row.map(v => `"${(v || '').toString().replace(/"/g, '""')}"`).join(','))).join('\n');
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(blob);
-      link.download = `DanhSach_${activeSubTab}_${new Date().getTime()}.csv`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const ws = XLSX.utils.aoa_to_sheet([headers, ...mappedData]);
+      ws['!cols'] = headers.map((header, index) => ({
+         wch: Math.max(header.length, ...mappedData.map(row => String(row[index] ?? '').length)) + 2
+      }));
+      ws['!rows'] = [{ hpt: 28 }, ...mappedData.map(() => ({ hpt: 22 }))];
+
+      headers.forEach((header, index) => {
+         const cell = ws[XLSX.utils.encode_cell({ r: 0, c: index })];
+         if (cell) {
+            cell.s = {
+               font: { bold: true, sz: 14, color: { rgb: 'FFFFFF' } },
+               fill: { fgColor: { rgb: '2563EB' } },
+               alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+               border: {
+                  top: { style: 'thin', color: { rgb: 'CBD5E1' } },
+                  bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
+                  left: { style: 'thin', color: { rgb: 'CBD5E1' } },
+                  right: { style: 'thin', color: { rgb: 'CBD5E1' } }
+               }
+            };
+         }
+      });
+
+      mappedData.forEach((row, rowIndex) => {
+         row.forEach((value, columnIndex) => {
+            const cell = ws[XLSX.utils.encode_cell({ r: rowIndex + 1, c: columnIndex })];
+            if (cell) {
+               cell.s = {
+                  alignment: { vertical: 'center', wrapText: true },
+                  border: {
+                     top: { style: 'hair', color: { rgb: 'E2E8F0' } },
+                     bottom: { style: 'hair', color: { rgb: 'E2E8F0' } },
+                     left: { style: 'hair', color: { rgb: 'E2E8F0' } },
+                     right: { style: 'hair', color: { rgb: 'E2E8F0' } }
+                  }
+               };
+               if (typeof value === 'number') {
+                  cell.z = '#,##0';
+                  cell.s.alignment = { horizontal: 'right', vertical: 'center' };
+               }
+            }
+         });
+      });
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Du lieu');
+      XLSX.writeFile(wb, `DanhSach_${activeSubTab}_${new Date().getTime()}.xlsx`);
    };
 
    const handleSavePhieu = async (e) => {
