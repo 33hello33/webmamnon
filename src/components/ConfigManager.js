@@ -333,6 +333,7 @@ const ConfigManager = () => {
       tientratre: formData.tientratre,
       qr_template: (formData.qr_template || '').trim()
     };
+    delete payload.__schema;
 
     try {
       const { data: existing } = await supabase.from('tbl_config').select('id').single();
