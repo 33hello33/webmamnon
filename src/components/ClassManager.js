@@ -489,55 +489,7 @@ export default function ClassManager({ students, showMessage, fetchStudents }) {
 
       const now = new Date();
       const firstDayThisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      let startStr = toLocalISO(firstDayThisMonth); // fallback: tháng hiện tại
-
-      // --- Query HD/TB gần nhất của lớp để tính tháng tiếp theo ---
-      try {
-        const studentIds = activeStudents.map(s => s.mahv);
-        const [{ data: classHDs }, { data: classTBs }] = await Promise.all([
-          supabase.from('tbl_hd').select('mahd, ngaylap, ngayketthuc, thoiluong, ngaybatdau, daxoa')
-            .eq('malop', selectedClass?.malop || '')
-            .not('daxoa', 'eq', 'Đã Xóa'),
-          supabase.from('tbl_thongbao').select('mahd, ngaylap, ngayketthuc, thoiluong, ngaybatdau, daxoa')
-            .in('mahv', studentIds)
-            .not('daxoa', 'eq', 'Đã Xóa')
-        ]);
-
-        const safeTime = (d) => { const t = new Date(d).getTime(); return isNaN(t) ? 0 : t; };
-        const allDocs = [...(classHDs || []), ...(classTBs || [])];
-        allDocs.sort((a, b) => safeTime(b.ngaylap) - safeTime(a.ngaylap));
-        const recentDoc = allDocs[0];
-
-        if (recentDoc) {
-          let computed = false;
-          // Ưu tiên: ngayketthuc -> thoiluong (tháng cuối) -> ngaybatdau + 1 tháng
-          if (recentDoc.ngayketthuc) {
-            const kt = new Date(recentDoc.ngayketthuc);
-            if (!isNaN(kt.getTime())) {
-              startStr = toLocalISO(new Date(kt.getFullYear(), kt.getMonth() + 1, 1));
-              computed = true;
-            }
-          }
-          if (!computed && recentDoc.thoiluong) {
-            const allMatches = [...(recentDoc.thoiluong.matchAll(/(\d{1,2})\/(\d{4})/g))];
-            if (allMatches.length > 0) {
-              const last = allMatches[allMatches.length - 1];
-              const mm = parseInt(last[1], 10) - 1;
-              const yyyy = parseInt(last[2], 10);
-              startStr = toLocalISO(new Date(yyyy, mm + 1, 1));
-              computed = true;
-            }
-          }
-          if (!computed && recentDoc.ngaybatdau) {
-            const bd = new Date(recentDoc.ngaybatdau);
-            if (!isNaN(bd.getTime())) {
-              startStr = toLocalISO(new Date(bd.getFullYear(), bd.getMonth() + 1, 1));
-            }
-          }
-        }
-      } catch (e) {
-        console.warn('Không lấy được HD gần nhất của lớp, dùng tháng hiện tại:', e);
-      }
+      const startStr = toLocalISO(firstDayThisMonth);
 
       const billingDate = new Date(startStr);
       // Thống kê điểm danh = tháng liền trước tháng thông báo
@@ -738,7 +690,7 @@ export default function ClassManager({ students, showMessage, fetchStudents }) {
     // 1. Cập nhật ngày bắt đầu của portal
     handleBatchNoticeFieldChange('ngayBatDau', startStr);
 
-    // 2. Tính toán lại thống kê điểm danh cho tháng mới (tháng trước của startStr)
+    // 2. Tính lại thống kê điểm danh cho tháng liền trước tháng thông báo.
     setLoading(true);
     try {
       const statsMonth = new Date(current.getFullYear(), current.getMonth() - 1, 1);
