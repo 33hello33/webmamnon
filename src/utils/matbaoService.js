@@ -450,6 +450,117 @@ export const createMatBaoInvoice = async ({ invoice, buyer, items = [], options 
 };
 
 /**
+ * API invoice-detail của Mắt Bão chỉ cho phép tra cứu trong tối đa 10 ngày
+ * (TNLap -> DNLap chênh nhau không quá 10 ngày) => chia nhỏ khoảng ngày.
+ */
+const MATBAO_INVOICE_SEARCH_DAYS = 11;
+const MATBAO_INVOICE_SEARCH_CONCURRENCY = 4;
+
+const parseDateOnly = (value) => {
+  const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+const formatDateOnly = (date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+// Ký hiệu mẫu hóa đơn thường gắn với 2 số cuối của năm (vd. C26TAT -> C25TAT)
+const getYearAdjustedKhhDon = (khhDon, year) => {
+  const match = String(khhDon || '').match(/^([A-Za-z]+)(\d{2})(.*)$/);
+  if (!match) return '';
+  const yearSuffix = String(year).slice(-2);
+  if (match[2] === yearSuffix) return '';
+  return `${match[1]}${yearSuffix}${match[3]}`;
+};
+
+const fetchMatBaoInvoiceWindow = async ({ fromDate, toDate, khmshDon, khhDon }) => {
+  const resJson = await callMatBaoApi({
+    endpoint: '/api/invoice/invoice-detail',
+    method: 'POST',
+    body: {
+      KHMSHDon: khmshDon,
+      KHHDon: khhDon,
+      SHDon: 0,
+      TNLap: fromDate,
+      DNLap: toDate,
+      LoaiHDon: 0,
+      TThaiHDon: 0,
+      TTKhachHang: '',
+      MaSoHDon: ''
+    }
+  });
+
+  if (resJson?.errorCode === 200) {
+    if (Array.isArray(resJson.data)) return resJson.data;
+    return resJson.data ? [resJson.data] : [];
+  }
+  // 301: không có hóa đơn nào trong khoảng này
+  if (resJson?.errorCode === 301) return [];
+
+  throw new Error(resJson?.message || 'Không lấy được danh sách hóa đơn từ Mắt Bão');
+};
+
+/**
+ * Lấy danh sách hóa đơn (kèm toàn bộ thông tin chi tiết) từ Mắt Bão
+ * theo khoảng ngày lập hóa đơn (định dạng YYYY-MM-DD, bao gồm cả 2 đầu).
+ * Tự chia khoảng ngày theo giới hạn 10 ngày của API và gộp kết quả.
+ */
+export const getMatBaoInvoices = async ({ fromDate, toDate, khmshDon = '', khhDon = '' } = {}) => {
+  const start = parseDateOnly(fromDate);
+  const end = parseDateOnly(toDate);
+  if (!start || !end || start > end) return [];
+  if (!khmshDon || !khhDon) {
+    throw new Error('Thiếu mẫu số/ký hiệu hóa đơn Mắt Bão để tra cứu danh sách hóa đơn.');
+  }
+
+  const windows = [];
+  const cursor = new Date(start);
+  while (cursor <= end) {
+    const windowEnd = new Date(cursor);
+    windowEnd.setDate(windowEnd.getDate() + (MATBAO_INVOICE_SEARCH_DAYS - 1));
+    if (windowEnd > end) windowEnd.setTime(end.getTime());
+
+    const khhDonOptions = [khhDon];
+    const years = Array.from(new Set([cursor.getFullYear(), windowEnd.getFullYear()]));
+    years.forEach(year => {
+      const adjusted = getYearAdjustedKhhDon(khhDon, year);
+      if (adjusted && !khhDonOptions.includes(adjusted)) khhDonOptions.push(adjusted);
+    });
+
+    khhDonOptions.forEach(kiHieu => windows.push({
+      fromDate: formatDateOnly(cursor),
+      toDate: formatDateOnly(windowEnd),
+      khmshDon,
+      khhDon: kiHieu
+    }));
+
+    cursor.setTime(windowEnd.getTime());
+    cursor.setDate(cursor.getDate() + 1);
+  }
+
+  const invoices = [];
+  const seenKeys = new Set();
+  const pushInvoices = (list) => {
+    list.forEach(inv => {
+      const key = inv.maSoHDon || `${inv.khmshDon || ''}-${inv.khhDon || ''}-${inv.shDon ?? ''}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      invoices.push(inv);
+    });
+  };
+
+  for (let i = 0; i < windows.length; i += MATBAO_INVOICE_SEARCH_CONCURRENCY) {
+    const batch = windows.slice(i, i + MATBAO_INVOICE_SEARCH_CONCURRENCY);
+    const results = await Promise.all(batch.map(win => fetchMatBaoInvoiceWindow(win)));
+    results.forEach(pushInvoices);
+  }
+
+  return invoices;
+};
+
+/**
  * Tải nội dung PDF hóa đơn điện tử
  */
 export const downloadMatBaoInvoice = async ({ maTraCuu, maSoHDon }) => {

@@ -9,10 +9,11 @@ import {
    FileCheck2, Settings, ExternalLink, RefreshCw, AlertCircle
 } from 'lucide-react';
 
+import * as XLSX from 'xlsx';
 import { toPng } from 'html-to-image';
 import { uploadToR2 } from '../utils/cloudflareR2';
 import { compressImage } from '../utils/imageUtils';
-import { getMatBaoConfig, saveMatBaoConfig, resetMatBaoConfig, getMatBaoTemplates } from '../utils/matbaoService';
+import { getMatBaoConfig, saveMatBaoConfig, resetMatBaoConfig, getMatBaoTemplates, getMatBaoInvoices } from '../utils/matbaoService';
 import MatbaoInvoiceModal from './MatbaoInvoiceModal';
 import { generateVietQRUrl } from '../utils/qrHelper';
 import { fetchImageAsBase64 } from '../utils/qrImage';
@@ -438,6 +439,7 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
       data: null
    });
    const [matbaoTemplates, setMatbaoTemplates] = useState([]);
+   const [exportingMatBaoExcel, setExportingMatBaoExcel] = useState(false);
    const [matbaoConfigModal, setMatbaoConfigModal] = useState({
       isOpen: false,
       data: getMatBaoConfig()
@@ -1560,6 +1562,253 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+   };
+
+   // Xuất Excel hóa đơn đỏ (lấy trực tiếp từ API Mắt Bão theo filter hiện tại của tab)
+   const handleExportMatBaoInvoices = async () => {
+      if (exportingMatBaoExcel) return;
+
+      const toIsoDate = (d) => d
+         ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+         : '';
+      const { startObj, endObj } = getDateRange();
+      const receiptDateTimes = (data || [])
+         .map(item => new Date(item.ngaylap).getTime())
+         .filter(time => Number.isFinite(time));
+      const earliestReceipt = receiptDateTimes.length
+         ? new Date(receiptDateTimes.reduce((min, time) => (time < min ? time : min), receiptDateTimes[0]))
+         : null;
+      const fromObj = startObj || earliestReceipt || new Date(new Date().getFullYear(), 0, 1);
+      const toObj = endObj || new Date();
+      const fromDate = toIsoDate(fromObj);
+      // Hóa đơn có thể được phát hành sau ngày lập phiếu thu nên luôn tra tới hôm nay
+      const toDate = toObj > new Date() ? toIsoDate(toObj) : toIsoDate(new Date());
+
+      setExportingMatBaoExcel(true);
+      try {
+         const matbaoCfg = getMatBaoConfig(config);
+         let invoices = await getMatBaoInvoices({
+            fromDate,
+            toDate,
+            khmshDon: matbaoCfg.khmshDon || '',
+            khhDon: matbaoCfg.khhDon || ''
+         });
+         if (!invoices.length) {
+            alert(`Không tìm thấy hóa đơn đỏ nào trên Mắt Bão trong khoảng ${formatDateRaw(fromDate)} - ${formatDateRaw(toDate)} (mẫu số ${matbaoCfg.khmshDon}, ký hiệu ${matbaoCfg.khhDon}).`);
+            return;
+         }
+
+         // Áp filter hiện tại (tìm kiếm / hình thức): hóa đơn gắn được phiếu thu thì lọc theo phiếu thu,
+         // hóa đơn không gắn được phiếu thu thì lọc trực tiếp trên dữ liệu hóa đơn.
+         const lowerQ = String(searchTerm || '').trim().toLowerCase();
+         const receiptsByMahd = new Map();
+         (data || []).forEach(item => {
+            const key = String(item.mahd || '').trim();
+            if (key) receiptsByMahd.set(key, item);
+         });
+         const passesReceiptFilters = (item) => {
+            if (hinhThucFilter) {
+               const val = item.hinhthuc || item.Hinhthuc;
+               if (!val || val.toLowerCase() !== hinhThucFilter.toLowerCase()) return false;
+            }
+            if (!lowerQ) return true;
+            if (JSON.stringify(item).toLowerCase().includes(lowerQ)) return true;
+            const studentName = String(hvMap[item.mahv]?.tenhv || item.tenhv || '').toLowerCase();
+            return studentName.includes(lowerQ);
+         };
+         const getLinkedReceipt = (inv) => {
+            const direct = String(inv.mtChieu || '').trim();
+            if (direct && receiptsByMahd.has(direct)) return receiptsByMahd.get(direct);
+            const matched = String(inv.maTraCuu || '').match(/^HD_(.+)_\d+$/);
+            const fromMaTraCuu = matched ? matched[1].trim() : '';
+            if (fromMaTraCuu && receiptsByMahd.has(fromMaTraCuu)) return receiptsByMahd.get(fromMaTraCuu);
+            return null;
+         };
+         const invoiceMatchesFilters = (inv) => {
+            if (hinhThucFilter) {
+               const htt = String(inv.httToan || '').toLowerCase();
+               if (!htt.includes(hinhThucFilter.toLowerCase())) return false;
+            }
+            if (lowerQ) {
+               const hayStack = [JSON.stringify(inv), inv.mtChieu, inv.maTraCuu].join(' ').toLowerCase();
+               if (!hayStack.includes(lowerQ)) return false;
+            }
+            return true;
+         };
+         if (lowerQ || hinhThucFilter) {
+            invoices = invoices.filter(inv => {
+               const receipt = getLinkedReceipt(inv);
+               if (receipt) return passesReceiptFilters(receipt);
+               return invoiceMatchesFilters(inv);
+            });
+         }
+         if (!invoices.length) {
+            alert('Không tìm thấy hóa đơn đỏ nào trên Mắt Bão khớp với bộ lọc hiện tại.');
+            return;
+         }
+
+         // Sắp xếp theo mã phiếu (mahd, vd. HD00012) giảm dần
+         const getReceiptCode = (inv) => {
+            const direct = String(inv.mtChieu || '').trim();
+            if (direct) return direct;
+            const matched = String(inv.maTraCuu || '').match(/^HD_(.+)_\d+$/);
+            return matched ? matched[1].trim() : '';
+         };
+         const getReceiptCodeNumber = (code) => {
+            const digits = String(code || '').replace(/\D/g, '');
+            return digits ? parseInt(digits, 10) : -1;
+         };
+         invoices = [...invoices].sort((a, b) => {
+            const aCode = getReceiptCode(a);
+            const bCode = getReceiptCode(b);
+            const aNum = getReceiptCodeNumber(aCode);
+            const bNum = getReceiptCodeNumber(bCode);
+            if (aNum !== bNum) return bNum - aNum;
+            return bCode.localeCompare(aCode, 'vi');
+         });
+
+         const toMoney = (val) => {
+            const num = Number(val);
+            return Number.isFinite(num) ? num : 0;
+         };
+         const formatInvoiceDate = (val) => {
+            if (!val) return '';
+            const d = new Date(val);
+            if (Number.isNaN(d.getTime())) return String(val);
+            return d.toLocaleString('vi-VN', {
+               hour: '2-digit', minute: '2-digit', second: '2-digit',
+               day: '2-digit', month: '2-digit', year: 'numeric'
+            });
+         };
+         const buyerName = (inv) => inv.nMua_Ten || inv.nMua_HVTNMHang || '';
+         const invoiceItems = (inv) => (Array.isArray(inv.dshhdVu) ? inv.dshhdVu : []);
+         const isHocPhiItem = (item) => {
+            const code = String(item.mhhdVu || '').trim().toUpperCase();
+            const name = String(item.thhdVu || '').toUpperCase();
+            return code === 'HP' || name.includes('HỌC PHÍ');
+         };
+         const isTienAnItem = (item) => {
+            const code = String(item.mhhdVu || '').trim().toUpperCase();
+            const name = String(item.thhdVu || '').toUpperCase();
+            return code === 'TA' || name.includes('TIỀN ĂN');
+         };
+         const sumItemAmount = (inv, matcher) => invoiceItems(inv)
+            .filter(matcher)
+            .reduce((sum, item) => sum + toMoney(item.thTien ?? item.tgTien), 0);
+
+         const summaryHeaders = [
+            'STT', 'Mẫu số', 'Ký hiệu', 'Số hóa đơn', 'Ngày lập', 'Loại hóa đơn', 'Tình trạng',
+            'Hình thức thanh toán', 'Mã tra cứu', 'Mã phiếu thu', 'Mã số hóa đơn', 'Mã thông điệp', 'Mã CQT',
+            'Tên người mua', 'Họ tên người mua hàng', 'MST', 'CCCD', 'Địa chỉ', 'Mã khách hàng',
+            'Điện thoại', 'Email', 'Số tài khoản', 'Tên ngân hàng', 'Ghi chú',
+            'Tiền học phí', 'Tiền ăn',
+            'Tổng tiền chưa thuế', 'Tổng thuế', 'Tổng thanh toán', 'Số tiền bằng chữ', 'Số dòng hàng hóa'
+         ];
+         const summaryRows = invoices.map((inv, idx) => [
+            idx + 1,
+            inv.khmshDon || '',
+            inv.khhDon || '',
+            inv.shDon ?? '',
+            formatInvoiceDate(inv.nLap),
+            inv.tenLoaiHDon || '',
+            inv.tenTThaiHDon || '',
+            inv.httToan || '',
+            inv.maTraCuu || '',
+            inv.mtChieu || '',
+            inv.maSoHDon || '',
+            inv.maThongDiep || '',
+            inv.mccqt || '',
+            buyerName(inv),
+            inv.nMua_HVTNMHang || '',
+            inv.nMua_MST || '',
+            inv.nMua_CCCDan || inv.nMua_NgCCCDan || '',
+            inv.nMua_DChi || '',
+            inv.nMua_MKHang || '',
+            inv.nMua_SDThoai || '',
+            inv.nMua_DCTDTu || '',
+            inv.nMua_STKNHang || '',
+            inv.nMua_TNHang || '',
+            inv.gChu || '',
+            sumItemAmount(inv, isHocPhiItem),
+            sumItemAmount(inv, isTienAnItem),
+            toMoney(inv.tgThTien),
+            toMoney(inv.tgTThue),
+            toMoney(inv.tgTTTBSo),
+            inv.tgTTTBChu || '',
+            Array.isArray(inv.dshhdVu) ? inv.dshhdVu.length : 0
+         ]);
+
+         const detailHeaders = [
+            'Mẫu số', 'Ký hiệu', 'Số hóa đơn', 'Ngày lập', 'Mã tra cứu', 'Mã phiếu thu', 'Tên người mua',
+            'STT', 'Mã hàng', 'Tên hàng hóa/dịch vụ', 'Đơn vị tính', 'Số lượng', 'Đơn giá',
+            'Thành tiền chưa chiết khấu', 'Tỷ lệ chiết khấu (%)', 'Số tiền chiết khấu',
+            'Thành tiền', 'Thuế suất (%)', 'Tiền thuế', 'Tổng tiền'
+         ];
+         const detailRows = [];
+         invoices.forEach(inv => {
+            (Array.isArray(inv.dshhdVu) ? inv.dshhdVu : []).forEach(item => {
+               detailRows.push([
+                  inv.khmshDon || '',
+                  inv.khhDon || '',
+                  inv.shDon ?? '',
+                  formatInvoiceDate(inv.nLap),
+                  inv.maTraCuu || '',
+                  inv.mtChieu || '',
+                  buyerName(inv),
+                  item.stt ?? '',
+                  item.mhhdVu || '',
+                  item.thhdVu || '',
+                  item.dvTinh || '',
+                  toMoney(item.sLuong),
+                  toMoney(item.dGia),
+                  toMoney(item.thTienChuaCK),
+                  toMoney(item.tlcKhau),
+                  toMoney(item.stcKhau),
+                  toMoney(item.thTien),
+                  toMoney(item.tSuat),
+                  toMoney(item.tThue),
+                  toMoney(item.tgTien)
+               ]);
+            });
+         });
+
+         // Sheet dữ liệu gốc: giữ lại toàn bộ trường API Mắt Bão trả về
+         const rawKeys = Array.from(new Set(invoices.flatMap(inv => Object.keys(inv))))
+            .filter(key => key !== 'dshhdVu');
+         const rawHeaders = [...rawKeys, 'dshhdVu'];
+         const rawRows = invoices.map(inv => [
+            ...rawKeys.map(key => {
+               const val = inv[key];
+               if (val === undefined || val === null) return '';
+               return typeof val === 'object' ? JSON.stringify(val) : val;
+            }),
+            JSON.stringify(inv.dshhdVu || [])
+         ]);
+
+         const wb = XLSX.utils.book_new();
+         const autoCols = (headers) => headers.map(h => ({ wch: Math.min(45, Math.max(14, String(h).length + 4)) }));
+
+         const wsSummary = XLSX.utils.aoa_to_sheet([summaryHeaders, ...summaryRows]);
+         wsSummary['!cols'] = autoCols(summaryHeaders);
+         XLSX.utils.book_append_sheet(wb, wsSummary, 'Tổng hợp');
+
+         const wsDetail = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailRows]);
+         wsDetail['!cols'] = autoCols(detailHeaders);
+         XLSX.utils.book_append_sheet(wb, wsDetail, 'Chi tiết hàng hóa');
+
+         const wsRaw = XLSX.utils.aoa_to_sheet([rawHeaders, ...rawRows]);
+         wsRaw['!cols'] = autoCols(rawHeaders);
+         XLSX.utils.book_append_sheet(wb, wsRaw, 'Dữ liệu gốc');
+
+         const fileRange = `${fromDate.replace(/-/g, '')}_${toDate.replace(/-/g, '')}`;
+         XLSX.writeFile(wb, `HoaDonDo_MatBao_${fileRange}.xlsx`);
+         alert(`Đã xuất ${invoices.length} hóa đơn đỏ (khoảng ${formatDateRaw(fromDate)} - ${formatDateRaw(toDate)}).`);
+      } catch (err) {
+         console.error('Lỗi xuất Excel hóa đơn đỏ Mắt Bão:', err);
+         alert(err.message || 'Không xuất được Excel hóa đơn đỏ từ Mắt Bão.');
+      } finally {
+         setExportingMatBaoExcel(false);
+      }
    };
 
    const handleConfirmThongBao = async (r) => {
@@ -2720,6 +2969,21 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                      </button>
                      <button className="fm-btn-export" onClick={handleExportExcel} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', border: '1px solid #cbd5e1', padding: '0.5rem 1rem', borderRadius: '6px', background: 'white', fontWeight: 600, cursor: 'pointer' }}>
                         <DownloadCloud size={16} /> Xuất ra excel
+                     </button>
+                  </>
+               ) : activeSubTab === 'hoadon' ? (
+                  <>
+                     <button className="fm-btn-export" onClick={handleExportExcel} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', border: '1px solid #cbd5e1', padding: '0.5rem 1rem', borderRadius: '6px', background: 'white', fontWeight: 600, cursor: 'pointer' }}>
+                        <DownloadCloud size={16} /> Xuất ra excel
+                     </button>
+                     <button
+                        className="fm-btn-export"
+                        onClick={handleExportMatBaoInvoices}
+                        disabled={exportingMatBaoExcel}
+                        title={`Lấy toàn bộ thông tin hóa đơn đỏ từ Mắt Bão theo khoảng ngày đang lọc (${activeDateRangeStr || 'toàn bộ thời gian'})`}
+                        style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', border: '1px solid #dc2626', padding: '0.5rem 1rem', borderRadius: '6px', background: '#dc2626', color: 'white', fontWeight: 600, cursor: exportingMatBaoExcel ? 'wait' : 'pointer', opacity: exportingMatBaoExcel ? 0.7 : 1 }}
+                     >
+                        <FileCheck2 size={16} /> {exportingMatBaoExcel ? 'Đang lấy dữ liệu...' : 'Xuất Excel HĐ đỏ'}
                      </button>
                   </>
                ) : (
