@@ -409,7 +409,7 @@ export const createMatBaoInvoice = async ({ invoice, buyer, items = [], options 
       DVTTe: 704, // VND
       TGia: 1,
       HTTToan: 'Chuyển khoản',
-      GChu: options.ghiChu || `Thu học phí - Mã phiếu ${invoice.mahd}`,
+      GChu: options.ghiChu || ``,
       
       // Thông tin người mua
       NMua_Ten: '',
