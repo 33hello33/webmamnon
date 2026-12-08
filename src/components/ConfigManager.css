@@ -314,6 +314,16 @@
   background: #f8fafc;
 }
 
+.roles-table tr.roles-parent-row {
+  background: #f8fafc;
+}
+
+.roles-table tr.roles-subtab-row td {
+  padding-top: 0.65rem;
+  padding-bottom: 0.65rem;
+  background: #ffffff;
+}
+
 .roles-table input[type="checkbox"] {
   width: 1.25rem;
   height: 1.25rem;

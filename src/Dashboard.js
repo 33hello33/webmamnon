@@ -163,27 +163,49 @@ function Dashboard() {
     }
     if (pq.full) return filtered;
 
-    return filtered.filter(t => {
-      if (t.adminOnly) return false;
+    return filtered.reduce((acc, t) => {
+      if (t.adminOnly) return acc;
       const allowedTabs = pq.tabs || [];
-      if (user.role === 'Nhân viên VP' && (t.id === 'student_list' || t.id === 'students')) return true;
-      if (t.id === 'employees' && (allowedTabs.includes('employees') || allowedTabs.includes('timesheet'))) return true;
-      return allowedTabs.includes(t.id);
-    });
+
+      if (t.subTabs && t.subTabs.length > 0) {
+        const savedSubTabs = pq.subTabs?.[t.id];
+        let allowedSubTabIds;
+        if (Array.isArray(savedSubTabs)) {
+          allowedSubTabIds = savedSubTabs;
+        } else if (t.id === 'employees') {
+          if (allowedTabs.includes('employees')) allowedSubTabIds = t.subTabs.map(st => st.id);
+          else if (allowedTabs.includes('timesheet')) allowedSubTabIds = ['timesheet'];
+          else allowedSubTabIds = [];
+        } else {
+          allowedSubTabIds = allowedTabs.includes(t.id) ? t.subTabs.map(st => st.id) : [];
+        }
+
+        const visibleSubTabs = t.subTabs.filter(st => allowedSubTabIds.includes(st.id));
+        if (visibleSubTabs.length > 0) {
+          acc.push({ ...t, subTabs: visibleSubTabs });
+        }
+        return acc;
+      }
+
+      if (allowedTabs.includes(t.id)) {
+        acc.push(t);
+      }
+      return acc;
+    }, []);
   };
 
   const visibleTabs = getVisibleTabs();
 
   // Auto-sync subTab if activeTab changes and current activeSubTab is not valid for activeTab
   useEffect(() => {
-    const currentTabObj = ALL_TABS.find(t => t.id === activeTab);
+    const currentTabObj = visibleTabs.find(t => t.id === activeTab) || ALL_TABS.find(t => t.id === activeTab);
     if (currentTabObj && currentTabObj.subTabs && currentTabObj.subTabs.length > 0) {
       const isValidSubTab = currentTabObj.subTabs.some(st => st.id === activeSubTab);
       if (!isValidSubTab) {
         setActiveSubTab(currentTabObj.subTabs[0].id);
       }
     }
-  }, [activeTab, activeSubTab]);
+  }, [activeTab, activeSubTab, visibleTabs]);
 
   useEffect(() => {
     document.body.setAttribute('data-theme', theme);
@@ -607,7 +629,8 @@ function Dashboard() {
 
   useEffect(() => {
     if (user && visibleTabs.length > 0 && !visibleTabs.some(t => t.id === activeTab)) {
-      setActiveTab('overview');
+      const fallbackTab = visibleTabs.find(t => t.id === 'overview') || visibleTabs[0];
+      setActiveTab(fallbackTab.id);
     }
   }, [visibleTabs, activeTab, user]);
 
