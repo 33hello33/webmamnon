@@ -861,7 +861,7 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                kiHieu: matbaoCfg.khhDon || 'C26TAT',
                loaiHDon: Number(matbaoCfg.loaiHDon) === 1 ? 1 : 0,
                hinhThucTT: matbaoCfg.hinhThucTT || 'TM/CK',
-               ghiChu: `Thu học phí ${record.thoiluong || ''} - Mã phiếu ${record.mahd}`.trim()
+               ghiChu: `Thu học phí ${record.thoiluong || ''}`.trim()
             }
          }
       });
@@ -1442,7 +1442,7 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
             if (tbPeriod && normalizeTuitionPeriod(h.thoiluong) === tbPeriod) return true;
             if (tb.ngaybatdau && tb.ngayketthuc && h.ngaybatdau && h.ngayketthuc) {
                if (String(h.ngaybatdau).slice(0, 10) === String(tb.ngaybatdau).slice(0, 10) &&
-                   String(h.ngayketthuc).slice(0, 10) === String(tb.ngayketthuc).slice(0, 10)) {
+                  String(h.ngayketthuc).slice(0, 10) === String(tb.ngayketthuc).slice(0, 10)) {
                   return true;
                }
             }
