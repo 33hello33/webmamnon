@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase, baseSupabase, generateId, insertLog } from '../supabase';
-import { Search, Save, Download, Users, ChevronLeft, ChevronRight, CheckCircle, AlertCircle, ArrowRight, Printer } from 'lucide-react';
+import { Search, Save, Download, Users, ChevronLeft, ChevronRight, CheckCircle, AlertCircle, ArrowRight, Printer, Info } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import './TimesheetManager.css';
 import { useConfig } from '../ConfigContext';
@@ -139,6 +139,44 @@ const isMissingColumnError = (err) => {
    return code === '42703' || code === 'PGRST204' || /column .* does not exist|could not find the .* column|schema cache/i.test(msg);
 };
 
+const parseMonthValue = (thangStr) => {
+   const match = String(thangStr || '').trim().match(/^(\d{1,2})[/.-](\d{4})$/);
+   if (!match) return null;
+   const month = parseInt(match[1], 10);
+   const year = parseInt(match[2], 10);
+   if (month < 1 || month > 12 || year < 2000) return null;
+   return year * 12 + month;
+};
+
+const buildFormDataFromRecord = (data, emp, walletOptions, currentUser) => {
+   const dayInfo = (data.chitiet_ngaycong && typeof data.chitiet_ngaycong === 'object') ? data.chitiet_ngaycong : {};
+   const dayValue = (key, fallback) => fDay(dayInfo[key] === undefined || dayInfo[key] === null ? fallback : dayInfo[key]);
+   return {
+      manv: data.manv || emp.manv,
+      tennv: data.tennv || emp.tennv,
+      chucvu: data.chucvu || emp.role || 'Nhân viên',
+      ngaycong_thucte: dayValue('thucte', 26),
+      nghiphep_nam: dayValue('nghiphep_nam', 0),
+      nghile_tet: dayValue('nghile_tet', 0),
+      nghiviec_rieng: dayValue('nghiviec_rieng', 0),
+      nghiom: dayValue('nghiom', 0),
+      nghikhongphep: dayValue('nghikhongphep', 0),
+      luongcoban: pCur(data.luongcoban),
+      luong_nghiphep: pCur(data.luong_nghiphep),
+      hotro_sinhnhat: pCur(data.hotro_sinhnhat),
+      thuong_hocvien: pCur(data.thuong_hocvien),
+      hotro_kidscamp: pCur(data.hotro_kidscamp),
+      luong_bhxh: pCur(data.luong_bhxh) || Math.round(pCur(data.khautru_bhxh) / BHXH_EMPLOYEE_RATE),
+      thue_tncn: pCur(data.thue_tncn),
+      khautru_khac: pCur(data.khautru_khac),
+      ghichu_trukhoac: data.ghichu_trukhoac || '',
+      hinhthuc: data.hinhthuc || (walletOptions.length > 0 ? walletOptions[0].name : 'Tiền mặt'),
+      nguoilap: data.nguoilap || currentUser?.tennv || currentUser?.manv || 'Quản lý',
+      nguoiduyet: data.nguoiduyet || 'Người nhận lương',
+      ghichu: data.ghichu || ''
+   };
+};
+
 export default function TimesheetManager({ currentUser, setActiveTab, setActiveSubTab }) {
    const { config } = useConfig();
    const schoolName = config?.tencongty || process.env.REACT_APP_COMPANY_NAME;
@@ -158,6 +196,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
 
    // Month state (defaults to current month: MM/YYYY)
    const [currentDate, setCurrentDate] = useState(new Date());
+   const loadSeqRef = useRef(0);
 
    // Form data for Pay Slip - mẫu phiếu lương mới
    const [formData, setFormData] = useState({
@@ -193,6 +232,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    const [schemaReady, setSchemaReady] = useState(true);
 
    const [existingRecord, setExistingRecord] = useState(null);
+   const [copiedFromMonth, setCopiedFromMonth] = useState(null);
    const [successModal, setSuccessModal] = useState({ isOpen: false, message: '', recordId: '' });
    const [warningModal, setWarningModal] = useState({ isOpen: false, title: '', message: '' });
 
@@ -228,86 +268,87 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    const loadSalaryForEmployee = useCallback(async (emp, dateObj) => {
       if (!emp) return;
       const targetMonthStr = `${String(dateObj.getMonth() + 1).padStart(2, '0')}/${dateObj.getFullYear()}`;
+      const targetMonthVal = dateObj.getFullYear() * 12 + (dateObj.getMonth() + 1);
+      const requestSeq = ++loadSeqRef.current;
       setLoading(true);
       try {
-         let { data, error } = await supabase
+         let { data: rows, error } = await supabase
             .from('tbl_luong')
             .select('*')
             .eq('manv', emp.manv)
-            .eq('thang', targetMonthStr)
-            .maybeSingle();
+            .order('ngaylap', { ascending: false, nullsFirst: false })
+            .order('maphieuluong', { ascending: false });
 
          if (error && (error.message || '').toLowerCase().includes('schema cache')) {
             const baseRes = await baseSupabase
                .from('tbl_luong')
                .select('*')
                .eq('manv', emp.manv)
-               .eq('thang', targetMonthStr)
-               .maybeSingle();
-            data = baseRes.data;
+               .order('ngaylap', { ascending: false, nullsFirst: false })
+               .order('maphieuluong', { ascending: false });
+            rows = baseRes.data;
             error = baseRes.error;
          }
 
+         const allRows = (!error && Array.isArray(rows)) ? rows : [];
+         const data = allRows.find(r => (r.thang || '').trim() === targetMonthStr) || null;
+
+         if (requestSeq !== loadSeqRef.current) return;
+
          if (!error && data) {
             setExistingRecord(data);
-            const dayInfo = (data.chitiet_ngaycong && typeof data.chitiet_ngaycong === 'object') ? data.chitiet_ngaycong : {};
-            const dayValue = (key, fallback) => fDay(dayInfo[key] === undefined || dayInfo[key] === null ? fallback : dayInfo[key]);
-            setFormData({
-               manv: data.manv || emp.manv,
-               tennv: data.tennv || emp.tennv,
-               chucvu: data.chucvu || emp.role || 'Nhân viên',
-               ngaycong_thucte: dayValue('thucte', 26),
-               nghiphep_nam: dayValue('nghiphep_nam', 0),
-               nghile_tet: dayValue('nghile_tet', 0),
-               nghiviec_rieng: dayValue('nghiviec_rieng', 0),
-               nghiom: dayValue('nghiom', 0),
-               nghikhongphep: dayValue('nghikhongphep', 0),
-               luongcoban: pCur(data.luongcoban),
-               luong_nghiphep: pCur(data.luong_nghiphep),
-               hotro_sinhnhat: pCur(data.hotro_sinhnhat),
-               thuong_hocvien: pCur(data.thuong_hocvien),
-               hotro_kidscamp: pCur(data.hotro_kidscamp),
-               luong_bhxh: pCur(data.luong_bhxh) || Math.round(pCur(data.khautru_bhxh) / BHXH_EMPLOYEE_RATE),
-               thue_tncn: pCur(data.thue_tncn),
-               khautru_khac: pCur(data.khautru_khac),
-               ghichu_trukhoac: data.ghichu_trukhoac || '',
-               hinhthuc: data.hinhthuc || (walletOptions.length > 0 ? walletOptions[0].name : 'Tiền mặt'),
-               nguoilap: data.nguoilap || currentUser?.tennv || currentUser?.manv || 'Quản lý',
-               nguoiduyet: data.nguoiduyet || 'Người nhận lương',
-               ghichu: data.ghichu || ''
-            });
+            setCopiedFromMonth(null);
+            setFormData(buildFormDataFromRecord(data, emp, walletOptions, currentUser));
          } else {
             setExistingRecord(null);
-            setFormData({
-               manv: emp.manv,
-               tennv: emp.tennv,
-               chucvu: emp.role || 'Nhân viên',
-               ngaycong_thucte: '26',
-               nghiphep_nam: '0',
-               nghile_tet: '0',
-               nghiviec_rieng: '0',
-               nghiom: '0',
-               nghikhongphep: '0',
-               luongcoban: 0,
-               luong_nghiphep: 0,
-               hotro_sinhnhat: 0,
-               thuong_hocvien: 0,
-               hotro_kidscamp: 0,
-               luong_bhxh: 0,
-               thue_tncn: 0,
-               khautru_khac: 0,
-               ghichu_trukhoac: '',
-               hinhthuc: walletOptions.length > 0 ? walletOptions[0].name : 'Tiền mặt',
-               nguoilap: currentUser?.tennv || currentUser?.manv || 'Quản lý',
-               nguoiduyet: 'Người nhận lương',
-               ghichu: ''
-            });
+
+            // Tìm phiếu lương của tháng gần nhất trước tháng đang chọn để tự động ghi nhớ
+            let latestPrevRecord = null;
+            let latestPrevVal = -Infinity;
+            for (const row of allRows) {
+               const rowVal = parseMonthValue(row.thang);
+               if (rowVal !== null && rowVal < targetMonthVal && rowVal > latestPrevVal) {
+                  latestPrevVal = rowVal;
+                  latestPrevRecord = row;
+               }
+            }
+
+            if (latestPrevRecord) {
+               setFormData(buildFormDataFromRecord(latestPrevRecord, emp, walletOptions, currentUser));
+               setCopiedFromMonth((latestPrevRecord.thang || '').trim() || null);
+            } else {
+               setCopiedFromMonth(null);
+               setFormData({
+                  manv: emp.manv,
+                  tennv: emp.tennv,
+                  chucvu: emp.role || 'Nhân viên',
+                  ngaycong_thucte: '26',
+                  nghiphep_nam: '0',
+                  nghile_tet: '0',
+                  nghiviec_rieng: '0',
+                  nghiom: '0',
+                  nghikhongphep: '0',
+                  luongcoban: 0,
+                  luong_nghiphep: 0,
+                  hotro_sinhnhat: 0,
+                  thuong_hocvien: 0,
+                  hotro_kidscamp: 0,
+                  luong_bhxh: 0,
+                  thue_tncn: 0,
+                  khautru_khac: 0,
+                  ghichu_trukhoac: '',
+                  hinhthuc: walletOptions.length > 0 ? walletOptions[0].name : 'Tiền mặt',
+                  nguoilap: currentUser?.tennv || currentUser?.manv || 'Quản lý',
+                  nguoiduyet: 'Người nhận lương',
+                  ghichu: ''
+               });
+            }
          }
 
       } catch (err) {
          console.error('Lỗi tải phiếu lương:', err);
       } finally {
-         setLoading(false);
+         if (requestSeq === loadSeqRef.current) setLoading(false);
       }
    }, [currentUser, walletOptions]);
 
@@ -351,6 +392,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    };
 
    const handleInputChange = (field, value) => {
+      setCopiedFromMonth(null);
       setFormData(prev => ({
          ...prev,
          [field]: value
@@ -358,6 +400,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    };
 
    const handleNumberChange = (field, rawValue) => {
+      setCopiedFromMonth(null);
       const num = pCur(rawValue);
       setFormData(prev => ({
          ...prev,
@@ -366,6 +409,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    };
 
    const handleDayChange = (field, rawValue) => {
+      setCopiedFromMonth(null);
       const cleaned = String(rawValue).replace(/,/g, '.').replace(/[^\d.]/g, '');
       setFormData(prev => ({ ...prev, [field]: cleaned }));
    };
@@ -458,6 +502,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
 
          await insertLog(`[LƯU PHIẾU LƯƠNG] Mã: ${maphieuluong} | NV: ${formData.tennv} | Tháng: ${monthStr} | Thực nhận: ${fCur(thucNhan)}đ`);
 
+         setCopiedFromMonth(null);
          setSuccessModal({
             isOpen: true,
             message: `Đã lưu phiếu lương tháng ${monthStr} cho nhân viên ${formData.tennv} (${formData.manv}) thành công lên tài chính với trạng thái "Chờ duyệt"!`,
@@ -633,6 +678,15 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
                         <h2>PHIẾU LƯƠNG NHÂN VIÊN</h2>
                         <p className="ts-sheet-sub">Tháng {monthStr} • {formData.tennv || 'Chưa chọn nhân viên'}</p>
                      </div>
+
+                     {copiedFromMonth && (
+                        <div className="ts-prefill-notice">
+                           <Info size={16} />
+                           <span>
+                              Đang hiển thị dữ liệu tự động lấy từ tháng gần nhất (<strong>Tháng {copiedFromMonth}</strong>). Thông báo này sẽ tự ẩn khi bạn chỉnh sửa hoặc lưu phiếu.
+                           </span>
+                        </div>
+                     )}
 
                      {/* THÔNG TIN NHÂN VIÊN */}
                      <div className="ts-section">

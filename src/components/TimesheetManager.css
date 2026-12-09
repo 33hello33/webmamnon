@@ -294,6 +294,23 @@
   text-transform: uppercase;
 }
 
+.ts-prefill-notice {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 1.25rem;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-bottom: 1px solid #bfdbfe;
+  font-size: 0.86rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.ts-prefill-notice svg {
+  flex-shrink: 0;
+}
+
 /* Grid Table */
 .ts-grid-table {
   width: 100%;
