@@ -1210,7 +1210,22 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
 
    useEffect(() => {
       const fetchDicts = async () => {
-         const { data: hvs } = await supabase.from('tbl_hv').select('mahv, tenhv, sdtba, sdtme, cccd, diachi, hotenba, tenme');
+         const [{ data: hvs }, { data: lops }] = await Promise.all([
+            supabase.from('tbl_hv').select('mahv, tenhv, sdtba, sdtme, cccd, diachi, hotenba, tenme, malop'),
+            supabase.from('tbl_lop').select('malop, tenlop')
+         ]);
+         const lopM = {};
+         (lops || []).forEach(l => {
+            if (l.malop) lopM[l.malop] = l.tenlop || l.malop;
+         });
+         const resolveTenLop = (malopVal) => {
+            if (!malopVal) return '';
+            if (lopM[malopVal]) return lopM[malopVal];
+            if (String(malopVal).includes(',')) {
+               return String(malopVal).split(',').map(m => lopM[m.trim()] || m.trim()).filter(Boolean).join(', ');
+            }
+            return malopVal;
+         };
          const hVM = {};
          (hvs || []).forEach(h => {
             hVM[h.mahv] = {
@@ -1219,7 +1234,9 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                cccd: h.cccd || '',
                diachi: h.diachi || '',
                hotenba: h.hotenba || '',
-               tenme: h.tenme || ''
+               tenme: h.tenme || '',
+               malop: h.malop || '',
+               tenlop: resolveTenLop(h.malop)
             };
          });
          setHvMap(hVM);
@@ -1534,14 +1551,14 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
          headers = ['Mã nhập', 'Ngày nhập', 'Sản phẩm', 'Nhà cung cấp', 'Nhân viên', 'Hình thức', 'Số lượng', 'Giá nhập', 'Thành tiền'];
          mappedData = data.map(i => [i.manhapkho, formatDate(i.ngaynhap), hhMap[i.mahang] || i.mahang, i.nhacungcap, nvMap[i.manv] || i.manv, i.hinhthuc, i.soluong, fCur(i.gianhap), fCur(i.thanhtien)]);
       } else if (activeSubTab === 'billhang' || activeSubTab === 'billhanghoa') {
-         headers = ['Mã Bill', 'Ngày bán', 'Khách hàng', 'Sản phẩm', 'Chiết khấu', 'Tổng thu', 'Đã đóng', 'Còn nợ', 'Lợi nhuận', 'Hình thức', 'Người bán'];
+         headers = ['Mã Bill', 'Ngày bán', 'Khách hàng', 'Tên lớp', 'Sản phẩm', 'Chiết khấu', 'Tổng thu', 'Đã đóng', 'Còn nợ', 'Lợi nhuận', 'Hình thức', 'Người bán'];
          mappedData = data.map(i => {
             let spSummary = i.hanghoa || '';
             if (spSummary.includes('Tên Hàng')) {
                const parsed = parseNoidung(spSummary);
                spSummary = parsed.rows.map(r => `${r[1]} (x${r[3]})`).join('; ');
             }
-            return [i.mabill, formatDate(i.ngaylap), hvMap[i.mahv]?.tenhv || i.tenhv || 'Khách vãng lai', spSummary, fCur(i.chietkhau), fCur(i.tongcong), fCur(i.dadong || i.tongcong), fCur(i.conno || 0), fCur(i.loinhuan), i.hinhthuc, nvMap[i.manv] || i.nhanvien];
+            return [i.mabill, formatDate(i.ngaylap), hvMap[i.mahv]?.tenhv || i.tenhv || 'Khách vãng lai', hvMap[i.mahv]?.tenlop || i.tenlop || '', spSummary, fCur(i.chietkhau), fCur(i.tongcong), fCur(i.dadong || i.tongcong), fCur(i.conno || 0), fCur(i.loinhuan), i.hinhthuc, nvMap[i.manv] || i.nhanvien];
          });
       } else if (activeSubTab !== 'doanhthudukien') {
          alert('Chưa hỗ trợ xuất cho tab này'); return;
@@ -2520,6 +2537,7 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                               <th onClick={() => requestSort('mabill')} style={{ cursor: 'pointer', userSelect: 'none' }}>Mã Bill <SortIcon columnKey="mabill" /></th>
                               <th onClick={() => requestSort('ngaylap')} style={{ cursor: 'pointer', userSelect: 'none' }}>Ngày Bán <SortIcon columnKey="ngaylap" /></th>
                               <th onClick={() => requestSort('mahv')} style={{ cursor: 'pointer', userSelect: 'none' }}>Tên Học Sinh <SortIcon columnKey="mahv" /></th>
+                              <th>Tên Lớp</th>
                               <th>Danh Mục Sp</th>
                               <th>Chiết Khấu</th>
                               <th className="text-right" onClick={() => requestSort('tongcong')} style={{ cursor: 'pointer', userSelect: 'none' }}>Tổng Thu <SortIcon columnKey="tongcong" /></th>
@@ -2539,6 +2557,7 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                                     <td className="fm-code font-semibold text-success" style={deleted ? { color: '#64748b' } : {}}>{r.mabill}</td>
                                     <td>{formatDate(r.ngaylap)}</td>
                                     <td className="font-medium">{hvMap[r.mahv]?.tenhv || r.mahv?.tenhv || 'Khách vãng lai'}</td>
+                                    <td>{hvMap[r.mahv]?.tenlop || r.tenlop || '_'}</td>
                                     <td className="fm-desc" style={{ maxWidth: '220px' }}>
                                        {(function () {
                                           if (!r.hanghoa) return '';
@@ -2586,6 +2605,7 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                               </div>
                               <div className="fm-card-body">
                                  <div className="fm-card-row"><span>Khách hàng:</span> <strong className="text-primary">{hvMap[r.mahv]?.tenhv || r.mahv?.tenhv || 'Khách vãng lai'}</strong></div>
+                                 <div className="fm-card-row"><span>Tên lớp:</span> <strong>{hvMap[r.mahv]?.tenlop || r.tenlop || '_'}</strong></div>
                                  <div className="fm-card-row"><span>Người bán:</span> <strong className="text-slate-600">{nvMap[r.manv] || r.nhanvien || r.manv || '_'}</strong></div>
                                  <div className="fm-card-row">
                                     <span>Hàng hóa:</span>
