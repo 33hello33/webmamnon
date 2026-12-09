@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { supabase, baseSupabase, generateId, insertLog } from '../supabase';
-import { Search, Save, Download, Users, ChevronLeft, ChevronRight, CheckCircle, AlertCircle, ArrowRight, Printer, Plus, Trash2 } from 'lucide-react';
+import { Search, Save, Download, Users, ChevronLeft, ChevronRight, CheckCircle, AlertCircle, ArrowRight, Printer, Plus, Trash2, Info } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import './TimesheetManager.css';
 import { useConfig } from '../ConfigContext';
@@ -97,6 +97,92 @@ const removeVietnameseTones = (str) => {
       .trim();
 };
 
+const parseMonthValue = (thangStr) => {
+   const match = String(thangStr || '').trim().match(/^(\d{1,2})[/.-](\d{4})$/);
+   if (!match) return null;
+   const month = parseInt(match[1], 10);
+   const year = parseInt(match[2], 10);
+   if (month < 1 || month > 12 || year < 2000) return null;
+   return year * 12 + month;
+};
+
+const buildStateFromSalaryRecord = (data, emp, walletOptions, currentUser) => {
+   let parsedAllowances = [];
+   let metaNgayCong = '';
+   let metaNgayNghiPhep = '';
+
+   if (data.phucap_khac) {
+      let raw = data.phucap_khac;
+      if (typeof raw === 'string') {
+         try { raw = JSON.parse(raw); } catch (e) { raw = []; }
+      }
+      if (Array.isArray(raw)) {
+         raw.forEach((item, idx) => {
+            if (item && item._meta) {
+               metaNgayCong = item.ngaycong !== undefined ? item.ngaycong : '';
+               metaNgayNghiPhep = item.ngaynghiphep !== undefined ? item.ngaynghiphep : '';
+            } else if (item) {
+               parsedAllowances.push({
+                  id: item.id || `pc_${Date.now()}_${idx}`,
+                  ten: item.ten || item.name || '',
+                  sotien: pCur(item.sotien || item.amount || 0)
+               });
+            }
+         });
+      } else if (typeof raw === 'number' && raw > 0) {
+         parsedAllowances.push({
+            id: `pc_legacy`,
+            ten: 'Phụ cấp khác',
+            sotien: raw
+         });
+      }
+   }
+
+   let parsedDeductions = [];
+   if (data.khautru_khac2) {
+      let raw = data.khautru_khac2;
+      if (typeof raw === 'string') {
+         try { raw = JSON.parse(raw); } catch (e) { raw = []; }
+      }
+      if (Array.isArray(raw)) {
+         parsedDeductions = raw.map((item, idx) => ({
+            id: item.id || `kt_${Date.now()}_${idx}`,
+            ten: item.ten || item.name || '',
+            sotien: pCur(item.sotien || item.amount || 0)
+         }));
+      }
+   }
+
+   return {
+      parsedAllowances,
+      parsedDeductions,
+      formData: {
+         manv: data.manv || emp.manv,
+         tennv: data.tennv || emp.tennv,
+         chucvu: data.chucvu || emp.role || 'Nhân viên',
+         ngaycong: data.ngaycong !== undefined && data.ngaycong !== null ? data.ngaycong : metaNgayCong,
+         ngaynghiphep: data.ngaynghiphep !== undefined && data.ngaynghiphep !== null ? data.ngaynghiphep : metaNgayNghiPhep,
+         luongcoban: pCur(data.luongcoban),
+         chuyencan: pCur(data.chuyencan),
+         phucap_bhxh: pCur(data.phucap_bhxh),
+         phucap_trachnhiem: pCur(data.phucap_trachnhiem),
+         phucap_kidscamp: pCur(data.phucap_kidscamp),
+         phucap_dilai: pCur(data.phucap_dilai),
+         phucap_chuyenmon: pCur(data.phucap_chuyenmon),
+         phucap_khac: 0,
+         thuongle: pCur(data.thuongle),
+         tangluong: pCur(data.tangluong),
+         khautru_bhxh: pCur(data.khautru_bhxh),
+         tamung: pCur(data.tamung),
+         khautru_khac: pCur(data.khautru_khac),
+         hinhthuc: data.hinhthuc || (walletOptions.length > 0 ? walletOptions[0].name : 'Tiền mặt'),
+         nguoilap: data.nguoilap || currentUser?.tennv || currentUser?.manv || 'Quản lý',
+         nguoiduyet: data.nguoiduyet || 'Người nhận lương',
+         ghichu: data.ghichu || ''
+      }
+   };
+};
+
 export default function TimesheetManager({ currentUser, setActiveTab, setActiveSubTab }) {
    const { config } = useConfig();
    const schoolName = config?.tencongty || process.env.REACT_APP_COMPANY_NAME || 'TRƯỜNG MẦM NON';
@@ -155,6 +241,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    const [customDeductions, setCustomDeductions] = useState([]);
 
    const [existingRecord, setExistingRecord] = useState(null);
+   const [copiedFromMonth, setCopiedFromMonth] = useState(null);
    const [successModal, setSuccessModal] = useState({ isOpen: false, message: '', recordId: '' });
    const [warningModal, setWarningModal] = useState({ isOpen: false, title: '', message: '' });
 
@@ -196,144 +283,101 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    const loadSalaryForEmployee = useCallback(async (emp, dateObj) => {
       if (!emp) return;
       const targetMonthStr = `${String(dateObj.getMonth() + 1).padStart(2, '0')}/${dateObj.getFullYear()}`;
+      const targetMonthVal = dateObj.getFullYear() * 12 + (dateObj.getMonth() + 1);
       const requestSeq = ++loadSeqRef.current;
       setLoading(true);
       try {
-         // Dùng order + limit thay cho maybeSingle(): bảng có thể chứa nhiều
-         // phiếu trùng manv+thang và maybeSingle() sẽ báo lỗi khiến phiếu không tải được.
+         // Lấy các phiếu lương của nhân viên để vừa kiểm tra tháng hiện tại vừa tìm tháng gần nhất nếu tháng mới chưa có dữ liệu
          let { data: rows, error } = await supabase
             .from('tbl_luong')
             .select('*')
             .eq('manv', emp.manv)
-            .eq('thang', targetMonthStr)
             .order('ngaylap', { ascending: false, nullsFirst: false })
-            .order('maphieuluong', { ascending: false })
-            .limit(1);
+            .order('maphieuluong', { ascending: false });
 
          if (error && (error.message || '').toLowerCase().includes('schema cache')) {
             const baseRes = await baseSupabase
                .from('tbl_luong')
                .select('*')
                .eq('manv', emp.manv)
-               .eq('thang', targetMonthStr)
                .order('ngaylap', { ascending: false, nullsFirst: false })
-               .order('maphieuluong', { ascending: false })
-               .limit(1);
+               .order('maphieuluong', { ascending: false });
             rows = baseRes.data;
             error = baseRes.error;
          }
 
-         const data = (!error && Array.isArray(rows) && rows.length > 0) ? rows[0] : null;
+         const allRows = (!error && Array.isArray(rows)) ? rows : [];
+         const data = allRows.find(r => (r.thang || '').trim() === targetMonthStr) || null;
 
          // Bỏ qua kết quả cũ nếu người dùng đã chuyển sang nhân viên/tháng khác
          if (requestSeq !== loadSeqRef.current) return;
 
          if (!error && data) {
             setExistingRecord(data);
-
-            // Parse custom allowances from tbl_luong.phucap_khac (JSON)
-            let parsedAllowances = [];
-            let metaNgayCong = '';
-            let metaNgayNghiPhep = '';
-
-            if (data.phucap_khac) {
-               let raw = data.phucap_khac;
-               if (typeof raw === 'string') {
-                  try { raw = JSON.parse(raw); } catch (e) { raw = []; }
-               }
-               if (Array.isArray(raw)) {
-                  raw.forEach((item, idx) => {
-                     if (item && item._meta) {
-                        metaNgayCong = item.ngaycong !== undefined ? item.ngaycong : '';
-                        metaNgayNghiPhep = item.ngaynghiphep !== undefined ? item.ngaynghiphep : '';
-                     } else if (item) {
-                        parsedAllowances.push({
-                           id: item.id || `pc_${Date.now()}_${idx}`,
-                           ten: item.ten || item.name || '',
-                           sotien: pCur(item.sotien || item.amount || 0)
-                        });
-                     }
-                  });
-               } else if (typeof raw === 'number' && raw > 0) {
-                  parsedAllowances.push({
-                     id: `pc_legacy`,
-                     ten: 'Phụ cấp khác',
-                     sotien: raw
-                  });
-               }
-            }
-
-            // Parse custom deductions from tbl_luong.khautru_khac2 (JSON)
-            let parsedDeductions = [];
-            if (data.khautru_khac2) {
-               let raw = data.khautru_khac2;
-               if (typeof raw === 'string') {
-                  try { raw = JSON.parse(raw); } catch (e) { raw = []; }
-               }
-               if (Array.isArray(raw)) {
-                  parsedDeductions = raw.map((item, idx) => ({
-                     id: item.id || `kt_${Date.now()}_${idx}`,
-                     ten: item.ten || item.name || '',
-                     sotien: pCur(item.sotien || item.amount || 0)
-                  }));
-               }
-            }
-
+            setCopiedFromMonth(null);
+            const { parsedAllowances, parsedDeductions, formData: nextForm } = buildStateFromSalaryRecord(
+               data,
+               emp,
+               walletOptions,
+               currentUser
+            );
             setCustomAllowances(parsedAllowances);
             setCustomDeductions(parsedDeductions);
-
-            setFormData({
-               manv: data.manv || emp.manv,
-               tennv: data.tennv || emp.tennv,
-               chucvu: data.chucvu || emp.role || 'Nhân viên',
-               ngaycong: data.ngaycong !== undefined && data.ngaycong !== null ? data.ngaycong : metaNgayCong,
-               ngaynghiphep: data.ngaynghiphep !== undefined && data.ngaynghiphep !== null ? data.ngaynghiphep : metaNgayNghiPhep,
-               luongcoban: pCur(data.luongcoban),
-               chuyencan: pCur(data.chuyencan),
-               phucap_bhxh: pCur(data.phucap_bhxh),
-               phucap_trachnhiem: pCur(data.phucap_trachnhiem),
-               phucap_kidscamp: pCur(data.phucap_kidscamp),
-               phucap_dilai: pCur(data.phucap_dilai),
-               phucap_chuyenmon: pCur(data.phucap_chuyenmon),
-               phucap_khac: 0,
-               thuongle: pCur(data.thuongle),
-               tangluong: pCur(data.tangluong),
-               khautru_bhxh: pCur(data.khautru_bhxh),
-               tamung: pCur(data.tamung),
-               khautru_khac: pCur(data.khautru_khac),
-               hinhthuc: data.hinhthuc || (walletOptions.length > 0 ? walletOptions[0].name : 'Tiền mặt'),
-               nguoilap: data.nguoilap || currentUser?.tennv || currentUser?.manv || 'Quản lý',
-               nguoiduyet: data.nguoiduyet || 'Người nhận lương',
-               ghichu: data.ghichu || ''
-            });
+            setFormData(nextForm);
          } else {
             setExistingRecord(null);
-            setCustomAllowances([]);
-            setCustomDeductions([]);
-            setFormData({
-               manv: emp.manv,
-               tennv: emp.tennv,
-               chucvu: emp.role || 'Nhân viên',
-               ngaycong: '',
-               ngaynghiphep: '',
-               luongcoban: pCur(emp.luongcoban || emp.luongtheobuoi || 0),
-               chuyencan: 0,
-               phucap_bhxh: 0,
-               phucap_trachnhiem: 0,
-               phucap_kidscamp: 0,
-               phucap_dilai: 0,
-               phucap_chuyenmon: 0,
-               phucap_khac: 0,
-               thuongle: 0,
-               tangluong: 0,
-               khautru_bhxh: 0,
-               tamung: 0,
-               khautru_khac: 0,
-               hinhthuc: walletOptions.length > 0 ? walletOptions[0].name : 'Tiền mặt',
-               nguoilap: currentUser?.tennv || currentUser?.manv || 'Quản lý',
-               nguoiduyet: 'Người nhận lương',
-               ghichu: ''
-            });
+
+            // Tìm phiếu lương của tháng gần nhất trước tháng đang chọn để tự động ghi nhớ
+            let latestPrevRecord = null;
+            let latestPrevVal = -Infinity;
+            for (const row of allRows) {
+               const rowVal = parseMonthValue(row.thang);
+               if (rowVal !== null && rowVal < targetMonthVal && rowVal > latestPrevVal) {
+                  latestPrevVal = rowVal;
+                  latestPrevRecord = row;
+               }
+            }
+
+            if (latestPrevRecord) {
+               const { parsedAllowances, parsedDeductions, formData: nextForm } = buildStateFromSalaryRecord(
+                  latestPrevRecord,
+                  emp,
+                  walletOptions,
+                  currentUser
+               );
+               setCustomAllowances(parsedAllowances);
+               setCustomDeductions(parsedDeductions);
+               setFormData(nextForm);
+               setCopiedFromMonth((latestPrevRecord.thang || '').trim() || null);
+            } else {
+               setCopiedFromMonth(null);
+               setCustomAllowances([]);
+               setCustomDeductions([]);
+               setFormData({
+                  manv: emp.manv,
+                  tennv: emp.tennv,
+                  chucvu: emp.role || 'Nhân viên',
+                  ngaycong: '',
+                  ngaynghiphep: '',
+                  luongcoban: pCur(emp.luongcoban || emp.luongtheobuoi || 0),
+                  chuyencan: 0,
+                  phucap_bhxh: 0,
+                  phucap_trachnhiem: 0,
+                  phucap_kidscamp: 0,
+                  phucap_dilai: 0,
+                  phucap_chuyenmon: 0,
+                  phucap_khac: 0,
+                  thuongle: 0,
+                  tangluong: 0,
+                  khautru_bhxh: 0,
+                  tamung: 0,
+                  khautru_khac: 0,
+                  hinhthuc: walletOptions.length > 0 ? walletOptions[0].name : 'Tiền mặt',
+                  nguoilap: currentUser?.tennv || currentUser?.manv || 'Quản lý',
+                  nguoiduyet: 'Người nhận lương',
+                  ghichu: ''
+               });
+            }
          }
       } catch (err) {
          console.error('Lỗi tải phiếu lương:', err);
@@ -404,6 +448,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    };
 
    const handleInputChange = (field, value) => {
+      setCopiedFromMonth(null);
       setFormData(prev => ({
          ...prev,
          [field]: value
@@ -411,6 +456,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    };
 
    const handleNumberChange = (field, rawValue) => {
+      setCopiedFromMonth(null);
       const num = pCur(rawValue);
       setFormData(prev => ({
          ...prev,
@@ -420,6 +466,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
 
    // Dynamic Allowance Handlers
    const handleAddAllowance = () => {
+      setCopiedFromMonth(null);
       setCustomAllowances(prev => [
          ...prev,
          { id: `pc_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`, ten: '', sotien: 0 }
@@ -427,20 +474,24 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    };
 
    const handleUpdateAllowanceName = (id, newName) => {
+      setCopiedFromMonth(null);
       setCustomAllowances(prev => prev.map(item => item.id === id ? { ...item, ten: newName } : item));
    };
 
    const handleUpdateAllowanceAmount = (id, rawVal) => {
+      setCopiedFromMonth(null);
       const val = pCur(rawVal);
       setCustomAllowances(prev => prev.map(item => item.id === id ? { ...item, sotien: val } : item));
    };
 
    const handleRemoveAllowance = (id) => {
+      setCopiedFromMonth(null);
       setCustomAllowances(prev => prev.filter(item => item.id !== id));
    };
 
    // Dynamic Deduction Handlers
    const handleAddDeduction = () => {
+      setCopiedFromMonth(null);
       setCustomDeductions(prev => [
          ...prev,
          { id: `kt_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`, ten: '', sotien: 0 }
@@ -448,15 +499,18 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    };
 
    const handleUpdateDeductionName = (id, newName) => {
+      setCopiedFromMonth(null);
       setCustomDeductions(prev => prev.map(item => item.id === id ? { ...item, ten: newName } : item));
    };
 
    const handleUpdateDeductionAmount = (id, rawVal) => {
+      setCopiedFromMonth(null);
       const val = pCur(rawVal);
       setCustomDeductions(prev => prev.map(item => item.id === id ? { ...item, sotien: val } : item));
    };
 
    const handleRemoveDeduction = (id) => {
+      setCopiedFromMonth(null);
       setCustomDeductions(prev => prev.filter(item => item.id !== id));
    };
 
@@ -605,6 +659,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
 
          await insertLog(`[LƯU PHIẾU LƯƠNG] Mã: ${maphieuluong} | NV: ${formData.tennv} | Tháng: ${monthStr} | Thực nhận: ${fCur(thucNhan)}đ`);
 
+         setCopiedFromMonth(null);
          setSuccessModal({
             isOpen: true,
             message: `Đã lưu phiếu lương tháng ${monthStr} cho nhân viên ${formData.tennv} (${formData.manv}) thành công lên tài chính với trạng thái "${recordTrangthai}"!`,
@@ -830,6 +885,15 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
                      <div className="ts-sheet-header">
                         <h2>PHIẾU LƯƠNG NHÂN VIÊN</h2>
                      </div>
+
+                     {copiedFromMonth && (
+                        <div className="ts-prefill-notice">
+                           <Info size={16} />
+                           <span>
+                              Đang hiển thị dữ liệu tự động lấy từ tháng gần nhất (<strong>Tháng {copiedFromMonth}</strong>). Thông báo này sẽ tự ẩn khi bạn chỉnh sửa hoặc lưu phiếu.
+                           </span>
+                        </div>
+                     )}
 
                      {/* Sheet Table Grid */}
                      <table className="ts-grid-table">
