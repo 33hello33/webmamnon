@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase, baseSupabase, generateId, insertLog } from '../supabase';
-import { Search, Save, Download, Users, ChevronLeft, ChevronRight, CheckCircle, AlertCircle, ArrowRight, Printer, Info } from 'lucide-react';
+import { Search, Save, Download, Users, ChevronLeft, ChevronRight, CheckCircle, AlertCircle, ArrowRight, Printer, Info, X, Check } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import './TimesheetManager.css';
 import { useConfig } from '../ConfigContext';
@@ -243,6 +243,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    const [copiedFromMonth, setCopiedFromMonth] = useState(null);
    const [successModal, setSuccessModal] = useState({ isOpen: false, message: '', recordId: '' });
    const [warningModal, setWarningModal] = useState({ isOpen: false, title: '', message: '' });
+   const [confirmSaveModal, setConfirmSaveModal] = useState(false);
 
    const monthStr = `${String(currentDate.getMonth() + 1).padStart(2, '0')}/${currentDate.getFullYear()}`;
 
@@ -439,6 +440,18 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
    const bangChuText = READ_NUMBER_VN(thucNhan);
 
    // Save to Finance
+   const handleRequestSaveToFinance = () => {
+      if (!formData.manv || !formData.tennv) {
+         setWarningModal({
+            isOpen: true,
+            title: 'Chưa chọn nhân viên',
+            message: 'Vui lòng chọn hoặc nhập mã và tên nhân viên trước khi lưu.'
+         });
+         return;
+      }
+      setConfirmSaveModal(true);
+   };
+
    const handleSaveToFinance = async () => {
       if (!formData.manv || !formData.tennv) {
          setWarningModal({
@@ -707,7 +720,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
                      </button>
                      <button
                         className="ts-btn-primary"
-                        onClick={handleSaveToFinance}
+                        onClick={handleRequestSaveToFinance}
                         disabled={saving || loading}
                      >
                         <Save size={18} /> {saving ? 'Đang lưu...' : 'Lưu lên tài chính'}
@@ -1017,6 +1030,51 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
             </div>
 
          </div>
+
+         {/* Confirm Save Modal Portaled to Document Body */}
+         {confirmSaveModal && createPortal(
+            <div className="ts-modal-overlay" onClick={() => setConfirmSaveModal(false)}>
+               <div className="ts-modal-card ts-confirm-save-modal" onClick={(e) => e.stopPropagation()}>
+                  <button
+                     type="button"
+                     className="ts-confirm-close"
+                     aria-label="Đóng"
+                     onClick={() => setConfirmSaveModal(false)}
+                  >
+                     <X size={20} />
+                  </button>
+                  <div className="ts-confirm-icon-wrap">
+                     <AlertCircle size={36} color="#f59e0b" />
+                  </div>
+                  <h3 className="ts-confirm-title">
+                     Bạn có chắc chắn lưu
+                     <br />
+                     phiếu lương <span className="ts-confirm-month-pill">Tháng {monthStr}</span> không?
+                  </h3>
+                  <p className="ts-confirm-subtitle">Vui lòng kiểm tra lại tháng lương trước khi lưu.</p>
+                  <div className="ts-confirm-actions">
+                     <button
+                        type="button"
+                        className="ts-btn-confirm-cancel"
+                        onClick={() => setConfirmSaveModal(false)}
+                     >
+                        Hủy
+                     </button>
+                     <button
+                        type="button"
+                        className="ts-btn-confirm-ok"
+                        onClick={() => {
+                           setConfirmSaveModal(false);
+                           handleSaveToFinance();
+                        }}
+                     >
+                        <Check size={18} /> Đồng ý
+                     </button>
+                  </div>
+               </div>
+            </div>,
+            document.body
+         )}
 
          {/* Success Modal Portaled to Document Body */}
          {successModal.isOpen && createPortal(
