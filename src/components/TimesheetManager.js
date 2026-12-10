@@ -106,6 +106,14 @@ const parseMonthValue = (thangStr) => {
    return year * 12 + month;
 };
 
+const isDeletedSalaryRecord = (item) => {
+   if (!item) return false;
+   if (typeof item.daxoa === 'string' && item.daxoa.trim().toLowerCase() === 'đã xóa') return true;
+   if (item.daxoa === true) return true;
+   if (typeof item.trangthai === 'string' && item.trangthai.trim().toLowerCase() === 'đã xóa') return true;
+   return false;
+};
+
 const buildStateFromSalaryRecord = (data, emp, walletOptions, currentUser) => {
    let parsedAllowances = [];
    let metaNgayCong = '';
@@ -306,7 +314,7 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
             error = baseRes.error;
          }
 
-         const allRows = (!error && Array.isArray(rows)) ? rows : [];
+         const allRows = (!error && Array.isArray(rows)) ? rows.filter(r => !isDeletedSalaryRecord(r)) : [];
          const data = allRows.find(r => (r.thang || '').trim() === targetMonthStr) || null;
 
          // Bỏ qua kết quả cũ nếu người dùng đã chuyển sang nhân viên/tháng khác
@@ -554,31 +562,52 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
 
       setSaving(true);
       try {
-         let maphieuluong = existingRecord?.maphieuluong;
+         let activeExisting = existingRecord || null;
+         let maphieuluong = activeExisting?.maphieuluong || null;
+         if (maphieuluong) {
+            // Kiểm tra lại phiếu đang mở trên form để tránh lưu đè vào phiếu đã bị xóa ở màn hình Tài chính.
+            let { data: currentRow, error: currentErr } = await supabase
+               .from('tbl_luong')
+               .select('maphieuluong,trangthai,ngaylap,daxoa')
+               .eq('maphieuluong', maphieuluong)
+               .maybeSingle();
+            if (currentErr && (currentErr.message || '').toLowerCase().includes('schema cache')) {
+               const baseRes = await baseSupabase
+                  .from('tbl_luong')
+                  .select('maphieuluong,trangthai,ngaylap,daxoa')
+                  .eq('maphieuluong', maphieuluong)
+                  .maybeSingle();
+               currentRow = baseRes.data;
+               currentErr = baseRes.error;
+            }
+            if (!currentErr && (!currentRow || isDeletedSalaryRecord(currentRow))) {
+               activeExisting = null;
+               maphieuluong = null;
+            }
+         }
          let fallbackRecord = null;
          if (!maphieuluong) {
             // Kiểm tra lại ngay trước khi tạo mã mới để tránh sinh thêm phiếu trùng
-            // khi form chưa kịp tải phiếu đã có của tháng này.
+            // khi form chưa kịp tải phiếu đã có của tháng này (bỏ qua các phiếu đã xóa).
             let { data: existingRows, error: existingError } = await supabase
                .from('tbl_luong')
-               .select('maphieuluong,trangthai,ngaylap')
+               .select('maphieuluong,trangthai,ngaylap,daxoa')
                .eq('manv', formData.manv)
                .eq('thang', monthStr)
                .order('ngaylap', { ascending: false, nullsFirst: false })
-               .order('maphieuluong', { ascending: false })
-               .limit(1);
+               .order('maphieuluong', { ascending: false });
             if (existingError && (existingError.message || '').toLowerCase().includes('schema cache')) {
                const baseRes = await baseSupabase
                   .from('tbl_luong')
-                  .select('maphieuluong,trangthai,ngaylap')
+                  .select('maphieuluong,trangthai,ngaylap,daxoa')
                   .eq('manv', formData.manv)
                   .eq('thang', monthStr)
                   .order('ngaylap', { ascending: false, nullsFirst: false })
-                  .order('maphieuluong', { ascending: false })
-                  .limit(1);
+                  .order('maphieuluong', { ascending: false });
                existingRows = baseRes.data;
             }
-            fallbackRecord = (Array.isArray(existingRows) && existingRows.length > 0) ? existingRows[0] : null;
+            const activeRows = Array.isArray(existingRows) ? existingRows.filter(r => !isDeletedSalaryRecord(r)) : [];
+            fallbackRecord = activeRows.length > 0 ? activeRows[0] : null;
             maphieuluong = fallbackRecord?.maphieuluong || null;
          }
          if (!maphieuluong) {
@@ -610,8 +639,8 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
                sotien: pCur(item.sotien)
             }));
 
-         const recordTrangthai = existingRecord?.trangthai || fallbackRecord?.trangthai || 'Chờ duyệt';
-         const recordNgayLap = existingRecord?.ngaylap || fallbackRecord?.ngaylap || new Date().toISOString();
+         const recordTrangthai = activeExisting?.trangthai || fallbackRecord?.trangthai || 'Chờ duyệt';
+         const recordNgayLap = activeExisting?.ngaylap || fallbackRecord?.ngaylap || new Date().toISOString();
 
          const recordPayload = {
             maphieuluong,
