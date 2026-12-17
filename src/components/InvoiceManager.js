@@ -808,8 +808,9 @@ export default function InvoiceManager({ focusStudentId, onFocusStudentHandled }
                ngoaiKhoa: parseCur(recentDoc.trutiendangoai)
             });
 
-            if (recentDoc.nocu !== undefined && recentDoc.nocu !== null) {
-               setNoCu(parseCur(recentDoc.nocu));
+            // Nợ cũ chỉ lấy từ hóa đơn gần nhất, không lấy từ thông báo
+            if (recentHD && recentHD.nocu !== undefined && recentHD.nocu !== null) {
+               setNoCu(parseCur(recentHD.nocu));
             }
 
             const studentHinhThuc = (student.hinhthucdong || '').trim();
