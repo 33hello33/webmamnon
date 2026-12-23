@@ -11,7 +11,7 @@ import {
 import { toPng } from 'html-to-image';
 import { uploadToR2 } from '../utils/cloudflareR2';
 import { compressImage } from '../utils/imageUtils';
-import { generateVietQRUrl } from '../utils/qrHelper';
+import { generateVietQRUrl, generateEmployeeBankQRUrl, parseEmployeeBankAccount } from '../utils/qrHelper';
 import { fetchImageAsBase64 } from '../utils/qrImage';
 import './FinanceManager.css';
 
@@ -121,7 +121,7 @@ const READ_NUMBER_VN = (number) => {
 
 
 // Bảng chi tiết phiếu lương theo mẫu mới (ngày công + thu nhập / khấu trừ)
-const SalarySlipRows = ({ item }) => {
+const SalarySlipRows = ({ item, stk = '' }) => {
    if (!item) return null;
 
    const cell = { border: '1px solid #000', padding: '6px 10px' };
@@ -145,6 +145,12 @@ const SalarySlipRows = ({ item }) => {
       dayInfo.thucte, dayInfo.nghiphep_nam, dayInfo.nghile_tet,
       dayInfo.nghiviec_rieng, dayInfo.nghiom, dayInfo.nghikhongphep
    ].map(fmtDay).join(' / ');
+
+   const qrUrl = generateEmployeeBankQRUrl(stk, item.tennv, {
+      amount: pCur(item.thucnhan),
+      infoText: `Thanh toán lương tháng ${item.thang || ''}`
+   });
+   const bank = parseEmployeeBankAccount(stk);
 
    return (
       <tbody>
@@ -180,6 +186,21 @@ const SalarySlipRows = ({ item }) => {
          <tr><td style={labelCell}>Bằng chữ</td><td style={{ ...cell, fontStyle: 'italic' }}>{item.bangchu || (READ_NUMBER_VN(pCur(item.thucnhan)) + ' đồng')}</td></tr>
          {item.ghichu && (
             <tr><td style={labelCell}>Ghi chú</td><td style={cell}>{item.ghichu}</td></tr>
+         )}
+         {qrUrl && (
+            <tr>
+               <td style={{ ...labelCell, verticalAlign: 'top' }}>QR nhận lương</td>
+               <td style={cell}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                     <img src={qrUrl} alt="Mã QR tài khoản nhân viên" style={{ width: '170px', height: '170px', border: '1px solid #000', borderRadius: '6px', objectFit: 'contain', background: '#fff' }} />
+                     <div style={{ fontSize: '0.85rem', lineHeight: 1.5 }}>
+                        <div style={{ fontWeight: 700 }}>QUÉT MÃ QR ĐỂ CHUYỂN KHOẢN LƯƠNG</div>
+                        <div>STK: <b>{bank?.accNo}</b></div>
+                        <div>Ngân hàng (BIN): <b>{bank?.bankId}</b></div>
+                     </div>
+                  </div>
+               </td>
+            </tr>
          )}
       </tbody>
    );
@@ -1008,6 +1029,7 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
    // Relational mappings
    const [hvMap, setHvMap] = useState({});
    const [nvMap, setNvMap] = useState({});
+   const [nvStkMap, setNvStkMap] = useState({});
    const [hhMap, setHhMap] = useState({});
 
    useEffect(() => {
@@ -1041,8 +1063,14 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
          });
          setHvMap(hVM);
 
-         const { data: nvs } = await supabase.from('tbl_nv').select('manv, tennv');
-         const nVM = {}; (nvs || []).forEach(n => nVM[n.manv] = n.tennv); setNvMap(nVM);
+         const { data: nvs } = await supabase.from('tbl_nv').select('manv, tennv, stk');
+         const nVM = {}; const nStkM = {};
+         (nvs || []).forEach(n => {
+            nVM[n.manv] = n.tennv;
+            nStkM[n.manv] = n.stk || '';
+         });
+         setNvMap(nVM);
+         setNvStkMap(nStkM);
 
          const { data: hhs } = await supabase.from('tbl_hanghoa').select('*');
          const hhM = {}; (hhs || []).forEach(h => hhM[h.mahang] = h.tenhang); setHhMap(hhM);
@@ -2876,7 +2904,7 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                      <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 900, color: '#000' }}>PHIẾU LƯƠNG NHÂN VIÊN - {(config?.tencongty || 'TRƯỜNG MẦM NON').toUpperCase()}</h3>
                   </div>
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
-                     <SalarySlipRows item={printLuong} />
+                     <SalarySlipRows item={printLuong} stk={nvStkMap[printLuong.manv]} />
                   </table>
                </div>
             </div>,
@@ -3986,7 +4014,7 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                            <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 900, color: '#000' }}>PHIẾU LƯƠNG NHÂN VIÊN - {(config?.tencongty || 'TRƯỜNG MẦM NON').toUpperCase()}</h3>
                         </div>
                         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
-                           <SalarySlipRows item={viewSalarySlipModal.item} />
+                           <SalarySlipRows item={viewSalarySlipModal.item} stk={nvStkMap[viewSalarySlipModal.item.manv]} />
                         </table>
                      </div>
                   </div>

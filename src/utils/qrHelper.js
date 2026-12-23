@@ -107,6 +107,20 @@ export const formatQRTransferContent = (template, data = {}) => {
 };
 
 /**
+ * Tách chuỗi STK nhân viên trong tbl_nv.stk (dạng "bank bin - stk")
+ */
+export const parseEmployeeBankAccount = (stk) => {
+  const raw = String(stk || '').trim();
+  if (!raw) return null;
+  const sepIdx = raw.indexOf('-');
+  if (sepIdx === -1) return null;
+  const bankId = raw.slice(0, sepIdx).replace(/\s+/g, '');
+  const accNo = raw.slice(sepIdx + 1).replace(/[\s-]/g, '');
+  if (!bankId || !accNo) return null;
+  return { bankId, accNo };
+};
+
+/**
  * Sinh link ảnh VietQR đầy đủ
  */
 export const generateVietQRUrl = ({
@@ -116,13 +130,38 @@ export const generateVietQRUrl = ({
   amount = 0,
   template = '',
   data = {},
-  cacheBust = false
+  cacheBust = false,
+  imageTemplate = 'compact2',
+  infoText: infoTextOverride
 }) => {
   if (!bankId || !accNo) return null;
   const amountStr = String(amount || '0').replace(/\D/g, '');
-  const infoText = formatQRTransferContent(template, data);
+  const infoText = infoTextOverride !== undefined ? String(infoTextOverride) : formatQRTransferContent(template, data);
   const infoEncoded = encodeURIComponent(infoText);
   // Dùng .svg: img.vietqr.io trả 301 từ .png sang .svg và 301 không có header CORS
-  const base = `https://img.vietqr.io/image/${bankId}-${accNo}-compact2.svg?amount=${amountStr}&addInfo=${infoEncoded}&accountName=${encodeURIComponent(accName || '')}`;
+  const base = `https://img.vietqr.io/image/${bankId}-${accNo}-${imageTemplate}.svg?amount=${amountStr}&addInfo=${infoEncoded}&accountName=${encodeURIComponent(accName || '')}`;
   return cacheBust ? `${base}&_cb=${Date.now()}_${Math.random().toString(36).slice(2)}` : base;
+};
+
+/**
+ * Sinh link ảnh VietQR cho tài khoản nhân viên (tbl_nv.stk dạng "bank bin - stk")
+ */
+export const generateEmployeeBankQRUrl = (stk, accName = '', { amount = 0, infoText = '' } = {}) => {
+  const parsed = parseEmployeeBankAccount(stk);
+  if (!parsed) return null;
+  const cleanName = String(accName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .trim()
+    .toUpperCase();
+  return generateVietQRUrl({
+    bankId: parsed.bankId,
+    accNo: parsed.accNo,
+    accName: cleanName,
+    amount,
+    infoText,
+    imageTemplate: 'qronly'
+  });
 };
