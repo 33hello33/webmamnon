@@ -5,6 +5,7 @@ import { Search, Save, Download, Users, ChevronLeft, ChevronRight, CheckCircle, 
 import * as XLSX from 'xlsx';
 import './TimesheetManager.css';
 import { useConfig } from '../ConfigContext';
+import { parseEmployeeBankAccount, generateEmployeeBankQRUrl } from '../utils/qrHelper';
 
 // Vietnamese Currency Reader helper
 const READ_NUMBER_VN = (number) => {
@@ -549,6 +550,19 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
 
    const thucNhan = tongThuNhap - tongKhauTru;
    const bangChuText = READ_NUMBER_VN(thucNhan);
+
+   const employeeStk = useMemo(() => {
+      const emp = employees.find(e => e.manv === formData.manv) || selectedEmployee;
+      return emp?.stk || '';
+   }, [employees, formData.manv, selectedEmployee]);
+   const employeeBank = useMemo(() => parseEmployeeBankAccount(employeeStk), [employeeStk]);
+   const employeeQRUrl = useMemo(
+      () => generateEmployeeBankQRUrl(employeeStk, formData.tennv || '', {
+         amount: thucNhan > 0 ? thucNhan : 0,
+         infoText: `Thanh toán lương tháng ${monthStr}`
+      }),
+      [employeeStk, formData.tennv, thucNhan, monthStr]
+   );
 
    // Save to Finance
    const handleRequestSaveToFinance = () => {
@@ -1307,6 +1321,25 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
                               </td>
                            </tr>
 
+                           {employeeQRUrl && (
+                              <tr>
+                                 <td className="ts-cell-label fw-bold">QR nhận lương</td>
+                                 <td className="ts-cell-input-td" colSpan="3">
+                                    <div className="ts-emp-qr">
+                                       <img
+                                          className="ts-emp-qr-img"
+                                          src={employeeQRUrl}
+                                          alt="Mã QR tài khoản nhân viên"
+                                       />
+                                       <div className="ts-emp-qr-info">
+                                          <div className="ts-emp-qr-title">QUÉT MÃ QR ĐỂ CHUYỂN KHOẢN LƯƠNG</div>
+                                          <div>STK: <b>{employeeBank?.accNo}</b> - Ngân hàng (BIN): <b>{employeeBank?.bankId}</b></div>
+                                       </div>
+                                    </div>
+                                 </td>
+                              </tr>
+                           )}
+
                            {/* Signatures block */}
                            <tr className="ts-signature-row">
                               <td colSpan="2" className="ts-sig-col">
@@ -1507,6 +1540,16 @@ export default function TimesheetManager({ currentUser, setActiveTab, setActiveS
                      </tr>
                   </tbody>
                </table>
+
+               {employeeQRUrl && (
+                  <div className="p-emp-qr">
+                     <img className="p-emp-qr-img" src={employeeQRUrl} alt="Mã QR tài khoản nhân viên" />
+                     <div className="p-emp-qr-info">
+                        <div className="fw-bold">QUÉT MÃ QR ĐỂ CHUYỂN KHOẢN LƯƠNG</div>
+                        <div>STK: <b>{employeeBank?.accNo}</b> - Ngân hàng (BIN): <b>{employeeBank?.bankId}</b></div>
+                     </div>
+                  </div>
+               )}
 
                <div className="p-footer">
                   <div className="p-sig">

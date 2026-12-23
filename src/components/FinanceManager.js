@@ -15,7 +15,7 @@ import { uploadToR2 } from '../utils/cloudflareR2';
 import { compressImage } from '../utils/imageUtils';
 import { getMatBaoConfig, saveMatBaoConfig, resetMatBaoConfig, getMatBaoTemplates, getMatBaoInvoices } from '../utils/matbaoService';
 import MatbaoInvoiceModal from './MatbaoInvoiceModal';
-import { generateVietQRUrl } from '../utils/qrHelper';
+import { generateVietQRUrl, generateEmployeeBankQRUrl, parseEmployeeBankAccount } from '../utils/qrHelper';
 import { fetchImageAsBase64 } from '../utils/qrImage';
 import './FinanceManager.css';
 
@@ -1206,6 +1206,7 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
    // Relational mappings
    const [hvMap, setHvMap] = useState({});
    const [nvMap, setNvMap] = useState({});
+   const [nvStkMap, setNvStkMap] = useState({});
    const [hhMap, setHhMap] = useState({});
 
    useEffect(() => {
@@ -1241,8 +1242,14 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
          });
          setHvMap(hVM);
 
-         const { data: nvs } = await supabase.from('tbl_nv').select('manv, tennv');
-         const nVM = {}; (nvs || []).forEach(n => nVM[n.manv] = n.tennv); setNvMap(nVM);
+         const { data: nvs } = await supabase.from('tbl_nv').select('manv, tennv, stk');
+         const nVM = {}; const nStkM = {};
+         (nvs || []).forEach(n => {
+            nVM[n.manv] = n.tennv;
+            nStkM[n.manv] = n.stk || '';
+         });
+         setNvMap(nVM);
+         setNvStkMap(nStkM);
 
          const { data: hhs } = await supabase.from('tbl_hanghoa').select('*');
          const hhM = {}; (hhs || []).forEach(h => hhM[h.mahang] = h.tenhang); setHhMap(hhM);
@@ -3336,6 +3343,30 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                         <tr style={{ background: '#fef3c7', fontWeight: 900 }}><td style={{ border: '1px solid #000', padding: '6px 10px', fontSize: '1rem' }}>THỰC NHẬN</td><td style={{ border: '1px solid #000', padding: '6px 10px', textAlign: 'right', color: '#2563eb', fontSize: '1.05rem' }}>{fCur(printLuong.thucnhan)} ₫</td></tr>
                         <tr><td style={{ border: '1px solid #000', padding: '6px 10px', fontWeight: 'bold' }}>Bằng chữ</td><td style={{ border: '1px solid #000', padding: '6px 10px', fontStyle: 'italic' }}>{printLuong.bangchu || (READ_NUMBER_VN(pCur(printLuong.thucnhan)) + ' đồng')}</td></tr>
                         <tr><td style={{ border: '1px solid #000', padding: '6px 10px', fontWeight: 'bold', verticalAlign: 'top' }}>Ghi chú</td><td style={{ border: '1px solid #000', padding: '6px 10px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{printLuong.ghichu && printLuong.ghichu.trim() ? printLuong.ghichu : 'Không có'}</td></tr>
+                        {(() => {
+                           const stk = nvStkMap[printLuong.manv];
+                           const qrUrl = generateEmployeeBankQRUrl(stk, printLuong.tennv, {
+                              amount: pCur(printLuong.thucnhan),
+                              infoText: `Thanh toán lương tháng ${printLuong.thang || ''}`
+                           });
+                           if (!qrUrl) return null;
+                           const bank = parseEmployeeBankAccount(stk);
+                           return (
+                              <tr>
+                                 <td style={{ border: '1px solid #000', padding: '6px 10px', fontWeight: 'bold', verticalAlign: 'top' }}>QR nhận lương</td>
+                                 <td style={{ border: '1px solid #000', padding: '6px 10px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                       <img src={qrUrl} alt="Mã QR tài khoản nhân viên" style={{ width: '170px', height: '170px', border: '1px solid #000', borderRadius: '6px', objectFit: 'contain', background: '#fff' }} />
+                                       <div style={{ fontSize: '0.85rem', lineHeight: 1.5 }}>
+                                          <div style={{ fontWeight: 700 }}>QUÉT MÃ QR ĐỂ CHUYỂN KHOẢN LƯƠNG</div>
+                                          <div>STK: <b>{bank?.accNo}</b></div>
+                                          <div>Ngân hàng (BIN): <b>{bank?.bankId}</b></div>
+                                       </div>
+                                    </div>
+                                 </td>
+                              </tr>
+                           );
+                        })()}
                      </tbody>
                   </table>
                </div>
@@ -4566,6 +4597,30 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                               <tr style={{ background: '#fef3c7', fontWeight: 900 }}><td style={{ border: '1px solid #000', padding: '6px 10px', fontSize: '1rem' }}>THỰC NHẬN</td><td style={{ border: '1px solid #000', padding: '6px 10px', textAlign: 'right', color: '#2563eb', fontSize: '1.05rem' }}>{fCur(viewSalarySlipModal.item.thucnhan)} ₫</td></tr>
                               <tr><td style={{ border: '1px solid #000', padding: '6px 10px', fontWeight: 'bold' }}>Bằng chữ</td><td style={{ border: '1px solid #000', padding: '6px 10px', fontStyle: 'italic' }}>{viewSalarySlipModal.item.bangchu || (READ_NUMBER_VN(pCur(viewSalarySlipModal.item.thucnhan)) + ' đồng')}</td></tr>
                               <tr><td style={{ border: '1px solid #000', padding: '6px 10px', fontWeight: 'bold', verticalAlign: 'top' }}>Ghi chú</td><td style={{ border: '1px solid #000', padding: '6px 10px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{viewSalarySlipModal.item.ghichu && viewSalarySlipModal.item.ghichu.trim() ? viewSalarySlipModal.item.ghichu : 'Không có'}</td></tr>
+                              {(() => {
+                                 const stk = nvStkMap[viewSalarySlipModal.item.manv];
+                                 const qrUrl = generateEmployeeBankQRUrl(stk, viewSalarySlipModal.item.tennv, {
+                                    amount: pCur(viewSalarySlipModal.item.thucnhan),
+                                    infoText: `Thanh toán lương tháng ${viewSalarySlipModal.item.thang || ''}`
+                                 });
+                                 if (!qrUrl) return null;
+                                 const bank = parseEmployeeBankAccount(stk);
+                                 return (
+                                    <tr>
+                                       <td style={{ border: '1px solid #000', padding: '6px 10px', fontWeight: 'bold', verticalAlign: 'top' }}>QR nhận lương</td>
+                                       <td style={{ border: '1px solid #000', padding: '6px 10px' }}>
+                                          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                             <img src={qrUrl} alt="Mã QR tài khoản nhân viên" style={{ width: '170px', height: '170px', border: '1px solid #000', borderRadius: '6px', objectFit: 'contain', background: '#fff' }} />
+                                             <div style={{ fontSize: '0.85rem', lineHeight: 1.5 }}>
+                                                <div style={{ fontWeight: 700 }}>QUÉT MÃ QR ĐỂ CHUYỂN KHOẢN LƯƠNG</div>
+                                                <div>STK: <b>{bank?.accNo}</b></div>
+                                                <div>Ngân hàng (BIN): <b>{bank?.bankId}</b></div>
+                                             </div>
+                                          </div>
+                                       </td>
+                                    </tr>
+                                 );
+                              })()}
                            </tbody>
                         </table>
                      </div>
