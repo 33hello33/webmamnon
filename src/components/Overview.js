@@ -101,6 +101,25 @@ const safeFetch = async (table, start, end) => {
 export default function Overview({ setActiveTab, setActiveSubTab, currentUser }) {
   const { config } = useConfig();
 
+  const reportAccess = useMemo(() => {
+    const getAccess = (reportId) => {
+      const role = currentUser?.role;
+      if (!role) return { visible: false, mode: 'today' };
+      if (role === 'Quản lý' || role === 'Hiệu trưởng') return { visible: true, mode: 'custom' };
+      const rolePerm = config?.phanquyenrole?.[role];
+      if (!rolePerm) return { visible: false, mode: 'today' };
+      if (rolePerm.full) return { visible: true, mode: 'custom' };
+      const savedSubTabs = rolePerm.subTabs?.overview;
+      const allowedReports = Array.isArray(savedSubTabs) ? savedSubTabs : [];
+      const mode = rolePerm.overviewReportModes?.[reportId] === 'custom' ? 'custom' : 'today';
+      return { visible: allowedReports.includes(reportId), mode };
+    };
+    return {
+      totals: getAccess('baocaotaichinh'),
+      wallets: getAccess('thongkevi')
+    };
+  }, [config, currentUser]);
+
   const walletsConfig = useMemo(() => (config ? [
     { id: 'vi1', name: config.vi1?.name || '' },
     { id: 'vi2', name: config.vi2?.name || '' },
@@ -275,8 +294,19 @@ export default function Overview({ setActiveTab, setActiveSubTab, currentUser })
     }
   }, [walletsDateRange, loadWallets]);
 
+  useEffect(() => {
+    if (!reportAccess.wallets.visible || reportAccess.wallets.mode !== 'today') return;
+    const range = getCalculatedDateRange('Hôm nay');
+    if (!range) return;
+    setWalletsDateFilter('Hôm nay');
+    setWalletsDateRange(prev => (
+      prev.start === range.start && prev.end === range.end ? prev : { start: range.start, end: range.end }
+    ));
+  }, [reportAccess.wallets.visible, reportAccess.wallets.mode]);
+
   // ----- TOTALS LOGIC -----
   const handleTotalsFilterChange = (e) => {
+    if (reportAccess.totals.mode !== 'custom') return;
     const val = e.target.value;
     setTotalsDateFilter(val);
     const range = getCalculatedDateRange(val);
@@ -284,6 +314,7 @@ export default function Overview({ setActiveTab, setActiveSubTab, currentUser })
   };
 
   const handleTotalsDateInput = (field, value) => {
+    if (reportAccess.totals.mode !== 'custom') return;
     setTotalsDateFilter('Tùy chọn ngày');
     const newDate = value;
     setTotalsDateRange(prev => {
@@ -298,9 +329,20 @@ export default function Overview({ setActiveTab, setActiveSubTab, currentUser })
     }
   }, [totalsDateRange, loadTotals]);
 
+  useEffect(() => {
+    if (!reportAccess.totals.visible || reportAccess.totals.mode !== 'today') return;
+    const range = getCalculatedDateRange('Hôm nay');
+    if (!range) return;
+    setTotalsDateFilter('Hôm nay');
+    setTotalsDateRange(prev => (
+      prev.start === range.start && prev.end === range.end ? prev : { start: range.start, end: range.end }
+    ));
+  }, [reportAccess.totals.visible, reportAccess.totals.mode]);
+
 
   // ----- WALLETS LOGIC -----
   const handleWalletsFilterChange = (e) => {
+    if (reportAccess.wallets.mode !== 'custom') return;
     const val = e.target.value;
     setWalletsDateFilter(val);
     const range = getCalculatedDateRange(val);
@@ -308,6 +350,7 @@ export default function Overview({ setActiveTab, setActiveSubTab, currentUser })
   };
 
   const handleWalletsDateInput = (field, value) => {
+    if (reportAccess.wallets.mode !== 'custom') return;
     setWalletsDateFilter('Tùy chọn ngày');
     const newDate = value;
     setWalletsDateRange(prev => {
@@ -357,7 +400,7 @@ export default function Overview({ setActiveTab, setActiveSubTab, currentUser })
         </div>
       </div>
 
-      {currentUser?.role !== 'Nhân viên VP' && currentUser?.role !== 'Nhân viên' && (
+      {reportAccess.totals.visible && (
         <>
           <div className="financial-divider"></div>
 
@@ -367,25 +410,34 @@ export default function Overview({ setActiveTab, setActiveSubTab, currentUser })
               <h2 className="sh-standard-title margin-0 text-slate-800 flex-center">
                 <TrendingUp size={22} className="text-emerald-600" /> Báo cáo tài chính tổng hợp
               </h2>
-              <div className="filter-group">
-                <Calendar size={18} className="text-muted" />
-                <select value={totalsDateFilter} onChange={handleTotalsFilterChange}>
-                  <option value="Hôm nay">Hôm nay</option>
-                  <option value="Trong tuần này">Trong tuần này</option>
-                  <option value="Trong tháng này">Trong tháng này</option>
-                  <option value="Trong tháng trước">Trong tháng trước</option>
-                  <option value="Trong 3 tháng trước">Trong 3 tháng trước</option>
-                  <option value="Tùy chọn ngày">Tùy chọn khoảng ngày...</option>
-                </select>
-              </div>
+              {reportAccess.totals.mode === 'custom' ? (
+                <div className="filter-group">
+                  <Calendar size={18} className="text-muted" />
+                  <select value={totalsDateFilter} onChange={handleTotalsFilterChange}>
+                    <option value="Hôm nay">Hôm nay</option>
+                    <option value="Trong tuần này">Trong tuần này</option>
+                    <option value="Trong tháng này">Trong tháng này</option>
+                    <option value="Trong tháng trước">Trong tháng trước</option>
+                    <option value="Trong 3 tháng trước">Trong 3 tháng trước</option>
+                    <option value="Tùy chọn ngày">Tùy chọn khoảng ngày...</option>
+                  </select>
+                </div>
+              ) : (
+                <div className="filter-group">
+                  <Calendar size={18} className="text-muted" />
+                  <span>Hôm nay</span>
+                </div>
+              )}
             </div>
-            <div className="finance-filters">
-              <div className="custom-dates animate-fade-in">
-                <input type="date" value={(totalsDateRange.start || '').split('T')[0]} onChange={e => handleTotalsDateInput('start', e.target.value)} />
-                <span className="date-sep">đến</span>
-                <input type="date" value={(totalsDateRange.end || '').split('T')[0]} onChange={e => handleTotalsDateInput('end', e.target.value)} />
+            {reportAccess.totals.mode === 'custom' && (
+              <div className="finance-filters">
+                <div className="custom-dates animate-fade-in">
+                  <input type="date" value={(totalsDateRange.start || '').split('T')[0]} onChange={e => handleTotalsDateInput('start', e.target.value)} />
+                  <span className="date-sep">đến</span>
+                  <input type="date" value={(totalsDateRange.end || '').split('T')[0]} onChange={e => handleTotalsDateInput('end', e.target.value)} />
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           {loadingTotals ? (
@@ -420,37 +472,48 @@ export default function Overview({ setActiveTab, setActiveSubTab, currentUser })
               </div>
             </div>
           )}
+        </>
+      )}
 
-          {config?.hienvithuchi && (
-            <>
-              <div className="financial-divider"></div>
+      {reportAccess.wallets.visible && config?.hienvithuchi && (
+        <>
+          <div className="financial-divider"></div>
 
-              {/* ================= 2. BÁO CÁO VÍ THU/CHI ================= */}
-              <div className="financial-header">
-                <div className="sh-title-group">
-                  <h2 className="sh-standard-title margin-0 text-slate-800 flex-center">
-                    <Wallet size={22} className="text-blue-600" /> Thống Kê Chi Tiết Ví
-                  </h2>
-                  <div className="filter-group">
-                    <CreditCard size={18} className="text-muted" />
-                    <select value={walletsDateFilter} onChange={handleWalletsFilterChange}>
-                      <option value="Hôm nay">Hôm nay</option>
-                      <option value="Trong tuần này">Trong tuần này</option>
-                      <option value="Trong tháng này">Trong tháng này</option>
-                      <option value="Trong tháng trước">Trong tháng trước</option>
-                      <option value="Trong 3 tháng trước">Trong 3 tháng trước</option>
-                      <option value="Tùy chọn ngày">Tùy chọn khoảng ngày...</option>
-                    </select>
-                  </div>
+          {/* ================= 2. BÁO CÁO VÍ THU/CHI ================= */}
+          <div className="financial-header">
+            <div className="sh-title-group">
+              <h2 className="sh-standard-title margin-0 text-slate-800 flex-center">
+                <Wallet size={22} className="text-blue-600" /> Thống Kê Chi Tiết Ví
+              </h2>
+              {reportAccess.wallets.mode === 'custom' ? (
+                <div className="filter-group">
+                  <CreditCard size={18} className="text-muted" />
+                  <select value={walletsDateFilter} onChange={handleWalletsFilterChange}>
+                    <option value="Hôm nay">Hôm nay</option>
+                    <option value="Trong tuần này">Trong tuần này</option>
+                    <option value="Trong tháng này">Trong tháng này</option>
+                    <option value="Trong tháng trước">Trong tháng trước</option>
+                    <option value="Trong 3 tháng trước">Trong 3 tháng trước</option>
+                    <option value="Tùy chọn ngày">Tùy chọn khoảng ngày...</option>
+                  </select>
                 </div>
-                <div className="finance-filters">
-                  <div className="custom-dates custom-dates-sm animate-fade-in">
-                    <input type="date" value={(walletsDateRange.start || '').split('T')[0]} onChange={e => handleWalletsDateInput('start', e.target.value)} />
-                    <span className="date-sep">đến</span>
-                    <input type="date" value={(walletsDateRange.end || '').split('T')[0]} onChange={e => handleWalletsDateInput('end', e.target.value)} />
-                  </div>
+              ) : (
+                <div className="filter-group">
+                  <CreditCard size={18} className="text-muted" />
+                  <span>Hôm nay</span>
+                </div>
+              )}
+            </div>
+            {reportAccess.wallets.mode === 'custom' && (
+              <div className="finance-filters">
+                <div className="custom-dates custom-dates-sm animate-fade-in">
+                  <input type="date" value={(walletsDateRange.start || '').split('T')[0]} onChange={e => handleWalletsDateInput('start', e.target.value)} />
+                  <span className="date-sep">đến</span>
+                  <input type="date" value={(walletsDateRange.end || '').split('T')[0]} onChange={e => handleWalletsDateInput('end', e.target.value)} />
                 </div>
               </div>
+            )}
+          </div>
 
               {loadingWallets ? (
                 <div className="loading-state card-loading-sm">Đang tải biểu đồ ví...</div>
@@ -489,8 +552,6 @@ export default function Overview({ setActiveTab, setActiveSubTab, currentUser })
               )}
             </>
           )}
-        </>
-      )}
     </div>
   );
 }

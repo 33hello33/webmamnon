@@ -41,20 +41,91 @@ const formatCurrency = (val) => {
   return val.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 };
 
-const ROLES = ['Quản lý', 'Nhân viên VP'];
+const ROLES = ['Quản lý', 'Nhân viên VP', 'Nhân viên'];
+const OVERVIEW_REPORT_TIME_MODES = [
+  { value: 'custom', label: 'Tùy chỉnh thời gian' },
+  { value: 'today', label: 'Chỉ coi hôm nay' }
+];
 const TAB_OPTIONS = [
-  { id: 'statistics', label: 'Thống kê' },
-  { id: 'chat', label: 'Phụ huynh' },
-  { id: 'finances', label: 'Quản lý thu chi' },
+  {
+    id: 'overview',
+    label: 'Tổng quan',
+    subTabs: [
+      { id: 'baocaotaichinh', label: 'Báo cáo tài chính tổng hợp', timeMode: true },
+      { id: 'thongkevi', label: 'Thống Kê Chi Tiết Ví', timeMode: true }
+    ]
+  },
+  {
+    id: 'finances',
+    label: 'Quản lý thu chi',
+    subTabs: [
+      { id: 'hoadon', label: 'QL phiếu thu HP' },
+      { id: 'doanhthudukien', label: 'Doanh thu dự kiến' },
+      { id: 'phieuchi', label: 'QL phiếu thu/chi' },
+      { id: 'phieuluong', label: 'QL phiếu lương' },
+      { id: 'nhapkho', label: 'QL Nhập kho' },
+      { id: 'billhang', label: 'QL bill hàng' }
+    ]
+  },
+  { id: 'student_list', label: 'Học sinh' },
+  {
+    id: 'students',
+    label: 'Quản lý lớp học',
+    subTabs: [
+      { id: 'classes', label: 'Lớp' },
+      { id: 'attendance_today', label: 'Danh sách đi học' },
+      { id: 'attendance', label: 'Điểm danh' },
+      { id: 'leave_list', label: 'Danh sách nghỉ' },
+      { id: 'ngoaikhoa_reg', label: 'Đăng ký ngoại khóa' }
+    ]
+  },
   { id: 'invoices', label: 'Thu học phí' },
-  { id: 'sales', label: 'Bán hàng' },
-  { id: 'timesheet', label: 'Chấm công' },
-  { id: 'employees', label: 'Nhân viên' },
-  { id: 'tasks', label: 'Công việc' },
+  {
+    id: 'sales',
+    label: 'Bán hàng',
+    subTabs: [
+      { id: 'pos', label: 'Bán hàng' },
+      { id: 'products', label: 'Quản lý kho hàng' }
+    ]
+  },
   { id: 'debts', label: 'Quản lý nợ' },
-  { id: 'students', label: 'Quản lý lớp học' },
+  { id: 'chat', label: 'Phụ huynh' },
+  {
+    id: 'employees',
+    label: 'Nhân viên',
+    subTabs: [
+      { id: 'employee_list', label: 'Danh sách nhân viên' },
+      { id: 'timesheet', label: 'Tính lương' }
+    ]
+  },
+  { id: 'tasks', label: 'Công việc' },
+  { id: 'statistics', label: 'Thống kê' },
+  { id: 'config', label: 'Cấu hình' },
   { id: 'export_excel', label: 'Xuất Excel (Quyền)' }
 ];
+
+const getRoleSubTabs = (rolePerm, tabOpt) => {
+  if (!tabOpt?.subTabs) return [];
+  if (rolePerm?.full) return tabOpt.subTabs.map(s => s.id);
+  const savedSubTabs = rolePerm?.subTabs?.[tabOpt.id];
+  if (Array.isArray(savedSubTabs)) return savedSubTabs;
+
+  const tabs = rolePerm?.tabs || [];
+  if (tabOpt.id === 'overview') {
+    return [];
+  }
+  if (tabOpt.id === 'employees') {
+    if (tabs.includes('employees')) return tabOpt.subTabs.map(s => s.id);
+    if (tabs.includes('timesheet')) return ['timesheet'];
+    return [];
+  }
+  return tabs.includes(tabOpt.id) ? tabOpt.subTabs.map(s => s.id) : [];
+};
+
+const getOverviewReportTimeMode = (rolePerm, reportId) => {
+  if (rolePerm?.full) return 'custom';
+  return rolePerm?.overviewReportModes?.[reportId] === 'custom' ? 'custom' : 'today';
+};
 
 const TruTienAnModal = ({ isOpen, onClose, initialData, onSave }) => {
   const [items, setItems] = useState([]);
@@ -293,9 +364,11 @@ const ConfigManager = () => {
         ...config,
         hangmucthu: Array.isArray(config.hangmucthu) ? config.hangmucthu.join('\n') : '',
         hangmucchi: Array.isArray(config.hangmucchi) ? config.hangmucchi.join('\n') : '',
-        phanquyenrole: config.phanquyenrole || {
+        phanquyenrole: {
           'Quản lý': { full: true },
-          'Nhân viên VP': { full: false, tabs: [] }
+          'Nhân viên VP': { full: false, tabs: [] },
+          'Nhân viên': { full: false, tabs: ['overview'] },
+          ...(config.phanquyenrole || {})
         },
         tinhhocphi: config.tinhhocphi || {
           available: ['khoa', 'buoi', 'thang'],
@@ -435,14 +508,66 @@ const ConfigManager = () => {
   };
 
   const togglePermission = (role, tabId) => {
-    const pq = { ...formData.phanquyenrole };
-    if (!pq[role]) pq[role] = { full: false, tabs: [] };
+    const pq = { ...(formData.phanquyenrole || {}) };
+    const currentRole = pq[role] || { full: false, tabs: [], subTabs: {} };
+    const currentTabs = [...(currentRole.tabs || [])];
+    const currentSubTabs = { ...(currentRole.subTabs || {}) };
+    const tabOpt = TAB_OPTIONS.find(opt => opt.id === tabId);
+    const isChecked = currentTabs.includes(tabId) || (tabId === 'employees' && currentTabs.includes('timesheet'));
 
-    if (pq[role].tabs.includes(tabId)) {
-      pq[role].tabs = pq[role].tabs.filter(id => id !== tabId);
+    let nextTabs;
+    if (isChecked) {
+      nextTabs = currentTabs.filter(id => id !== tabId && (tabId !== 'employees' || id !== 'timesheet'));
+      if (tabOpt?.subTabs) {
+        currentSubTabs[tabId] = [];
+      }
     } else {
-      pq[role].tabs = [...pq[role].tabs, tabId];
+      nextTabs = [...currentTabs, tabId];
+      if (tabOpt?.subTabs) {
+        currentSubTabs[tabId] = tabOpt.subTabs.map(s => s.id);
+      }
     }
+
+    pq[role] = { ...currentRole, tabs: nextTabs, subTabs: currentSubTabs };
+    setFormData({ ...formData, phanquyenrole: pq });
+  };
+
+  const toggleSubPermission = (role, parentTabId, subTabId) => {
+    const pq = { ...(formData.phanquyenrole || {}) };
+    const currentRole = pq[role] || { full: false, tabs: [], subTabs: {} };
+    const tabOpt = TAB_OPTIONS.find(opt => opt.id === parentTabId);
+    const existingSubTabs = getRoleSubTabs(currentRole, tabOpt);
+
+    const nextSubTabsForParent = existingSubTabs.includes(subTabId)
+      ? existingSubTabs.filter(id => id !== subTabId)
+      : [...existingSubTabs, subTabId];
+
+    const currentTabs = (currentRole.tabs || []).filter(id => parentTabId !== 'employees' || id !== 'timesheet');
+    const nextTabs = nextSubTabsForParent.length > 0
+      ? Array.from(new Set([...currentTabs, parentTabId]))
+      : currentTabs.filter(id => id !== parentTabId);
+
+    pq[role] = {
+      ...currentRole,
+      tabs: nextTabs,
+      subTabs: {
+        ...(currentRole.subTabs || {}),
+        [parentTabId]: nextSubTabsForParent
+      }
+    };
+    setFormData({ ...formData, phanquyenrole: pq });
+  };
+
+  const setOverviewReportMode = (role, reportId, mode) => {
+    const pq = { ...(formData.phanquyenrole || {}) };
+    const currentRole = pq[role] || { full: false, tabs: [], subTabs: {} };
+    pq[role] = {
+      ...currentRole,
+      overviewReportModes: {
+        ...(currentRole.overviewReportModes || {}),
+        [reportId]: mode
+      }
+    };
     setFormData({ ...formData, phanquyenrole: pq });
   };
 
@@ -1039,23 +1164,69 @@ const ConfigManager = () => {
                   ))}
                 </tr>
                 {TAB_OPTIONS.map(opt => (
-                  <tr key={opt.id}>
-                    <td>{opt.label}</td>
-                    {ROLES.map(r => (
-                      <td key={r}>
-                        <input
-                          type="checkbox"
-                          disabled={formData.phanquyenrole[r]?.full}
-                          checked={formData.phanquyenrole[r]?.full || formData.phanquyenrole[r]?.tabs?.includes(opt.id)}
-                          onChange={() => togglePermission(r, opt.id)}
-                        />
-                      </td>
+                  <React.Fragment key={opt.id}>
+                    <tr className={opt.subTabs ? 'roles-parent-row' : ''}>
+                      <td style={{ textAlign: 'left', fontWeight: opt.subTabs ? 700 : 500 }}>{opt.label}</td>
+                      {ROLES.map(r => {
+                        const rolePerm = formData.phanquyenrole[r];
+                        const isParentChecked = rolePerm?.full || (opt.subTabs
+                          ? getRoleSubTabs(rolePerm, opt).length > 0
+                          : rolePerm?.tabs?.includes(opt.id));
+                        return (
+                          <td key={r}>
+                            <input
+                              type="checkbox"
+                              disabled={rolePerm?.full}
+                              checked={Boolean(isParentChecked)}
+                              onChange={() => togglePermission(r, opt.id)}
+                            />
+                          </td>
+                        );
+                      })}
+                    </tr>
+                    {opt.subTabs && opt.subTabs.map(sub => (
+                      <tr key={`${opt.id}_${sub.id}`} className="roles-subtab-row">
+                        <td style={{ textAlign: 'left', paddingLeft: '2.25rem', color: '#64748b', fontSize: '0.85rem' }}>
+                          ↳ {sub.label}
+                        </td>
+                        {ROLES.map(r => {
+                          const rolePerm = formData.phanquyenrole[r];
+                          const isSubChecked = rolePerm?.full || getRoleSubTabs(rolePerm, opt).includes(sub.id);
+                          return (
+                            <td key={r}>
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                <input
+                                  type="checkbox"
+                                  disabled={rolePerm?.full}
+                                  checked={Boolean(isSubChecked)}
+                                  onChange={() => toggleSubPermission(r, opt.id, sub.id)}
+                                />
+                                {sub.timeMode && isSubChecked && (
+                                  <select
+                                    value={getOverviewReportTimeMode(rolePerm, sub.id)}
+                                    disabled={rolePerm?.full}
+                                    onChange={(e) => setOverviewReportMode(r, sub.id, e.target.value)}
+                                    style={{ padding: '4px 6px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.78rem', background: '#fff', cursor: 'pointer' }}
+                                  >
+                                    {OVERVIEW_REPORT_TIME_MODES.map(m => (
+                                      <option key={m.value} value={m.value}>{m.label}</option>
+                                    ))}
+                                  </select>
+                                )}
+                              </div>
+                            </td>
+                          );
+                        })}
+                      </tr>
                     ))}
-                  </tr>
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>
           </div>
+          <p className="hint" style={{ marginTop: '0.5rem', fontSize: '0.78rem', color: '#64748b' }}>
+            * Với "Báo cáo tài chính tổng hợp" và "Thống Kê Chi Tiết Ví": chọn "Tùy chỉnh thời gian" để người dùng tự chọn khoảng ngày, hoặc "Chỉ coi hôm nay" để chỉ hiển thị số liệu hôm nay.
+          </p>
         </section>
         <TruTienAnModal
           isOpen={isTruTienAnModalOpen}
