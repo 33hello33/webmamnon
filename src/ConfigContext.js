@@ -85,6 +85,7 @@ export const ConfigProvider = ({ children }) => {
           phanquyenrole: {
             'Quản lý': { full: true },
             'Nhân viên VP': { full: false, tabs: ['overview', 'finances', 'students', 'student_list'] },
+            'Nhân viên': { full: false, tabs: ['overview'] },
             'Giáo viên': { full: false, tabs: ['students', 'timesheet'] }
           },
           r2_enabled: false,
