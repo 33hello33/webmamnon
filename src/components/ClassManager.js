@@ -337,15 +337,21 @@ export default function ClassManager({ students, showMessage, fetchStudents }) {
 
   const fetchTeachers = async () => {
     try {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('tbl_nv')
         .select('*')
-        .in('role', ['Giáo viên', 'Giáo viên BM'])
-        .eq('trangthai', 'Đang Làm');
-      if (data) {
-        setTeachers(data.filter(item => item.role === 'Giáo viên'));
-        setSubjectTeachers(data.filter(item => item.role === 'Giáo viên BM'));
+        .order('tennv', { ascending: true });
+      if (error) {
+        console.error('Lỗi tải danh sách giáo viên:', error);
+        return;
       }
+      const normalize = (value) => String(value || '').trim().toLowerCase();
+      const activeStaff = (data || []).filter(item => {
+        const status = normalize(item.trangthai);
+        return status !== 'đã nghỉ' && status !== 'đã xóa';
+      });
+      setTeachers(activeStaff.filter(item => normalize(item.role) === 'giáo viên'));
+      setSubjectTeachers(activeStaff.filter(item => normalize(item.role) === 'giáo viên bm'));
     } catch (err) {
       console.error(err);
     }
@@ -1343,6 +1349,7 @@ export default function ClassManager({ students, showMessage, fetchStudents }) {
   // Form Handlers
   const handleOpenAdd = async () => {
     setIsEditMode(false);
+    fetchTeachers();
     const newMalop = await generateId('tbl_lop', 'malop', 'Lop', 3);
     setFormData({ ...INITIAL_FORM, malop: newMalop });
     setIsFormOpen(true);
@@ -1350,6 +1357,7 @@ export default function ClassManager({ students, showMessage, fetchStudents }) {
 
   const handleOpenEdit = () => {
     if (!selectedClass) return showMessage('error', 'Chọn một lớp để sửa');
+    fetchTeachers();
     setIsEditMode(true);
     setFormData(selectedClass);
     setIsFormOpen(true);
