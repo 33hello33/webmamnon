@@ -40,9 +40,9 @@ const formatCurrency = (val) => {
 };
 
 const ROLES = ['Quản lý', 'Nhân viên VP', 'Nhân viên'];
-const OVERVIEW_REPORT_TIME_MODES = [
+const REPORT_TIME_MODES = [
   { value: 'custom', label: 'Tùy chỉnh thời gian' },
-  { value: 'today', label: 'Chỉ coi hôm nay' }
+  { value: 'today', label: 'Chỉ hôm nay' }
 ];
 const TAB_OPTIONS = [
   {
@@ -57,12 +57,12 @@ const TAB_OPTIONS = [
     id: 'finances',
     label: 'Quản lý thu chi',
     subTabs: [
-      { id: 'hoadon', label: 'QL phiếu thu HP' },
+      { id: 'hoadon', label: 'QL phiếu thu HP', timeMode: true },
       { id: 'doanhthudukien', label: 'Doanh thu dự kiến' },
-      { id: 'phieuchi', label: 'QL phiếu thu/chi' },
-      { id: 'phieuluong', label: 'QL phiếu lương' },
-      { id: 'nhapkho', label: 'QL Nhập kho' },
-      { id: 'billhang', label: 'QL bill hàng' }
+      { id: 'phieuchi', label: 'QL phiếu thu/chi', timeMode: true },
+      { id: 'phieuluong', label: 'QL phiếu lương', timeMode: true },
+      { id: 'nhapkho', label: 'QL Nhập kho', timeMode: true },
+      { id: 'billhang', label: 'QL bill hàng', timeMode: true }
     ]
   },
   { id: 'student_list', label: 'Học sinh' },
@@ -120,7 +120,7 @@ const getRoleSubTabs = (rolePerm, tabOpt) => {
   return tabs.includes(tabOpt.id) ? tabOpt.subTabs.map(s => s.id) : [];
 };
 
-const getOverviewReportTimeMode = (rolePerm, reportId) => {
+const getReportTimeMode = (rolePerm, reportId) => {
   if (rolePerm?.full) return 'custom';
   return rolePerm?.overviewReportModes?.[reportId] === 'custom' ? 'custom' : 'today';
 };
@@ -531,7 +531,7 @@ const ConfigManager = () => {
     setFormData({ ...formData, phanquyenrole: pq });
   };
 
-  const setOverviewReportMode = (role, reportId, mode) => {
+  const setReportTimeMode = (role, reportId, mode) => {
     const pq = { ...(formData.phanquyenrole || {}) };
     const currentRole = pq[role] || { full: false, tabs: [], subTabs: {} };
     pq[role] = {
@@ -1088,12 +1088,12 @@ const ConfigManager = () => {
                                 />
                                 {sub.timeMode && isSubChecked && (
                                   <select
-                                    value={getOverviewReportTimeMode(rolePerm, sub.id)}
+                                    value={getReportTimeMode(rolePerm, sub.id)}
                                     disabled={rolePerm?.full}
-                                    onChange={(e) => setOverviewReportMode(r, sub.id, e.target.value)}
+                                    onChange={(e) => setReportTimeMode(r, sub.id, e.target.value)}
                                     style={{ padding: '4px 6px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.78rem', background: '#fff', cursor: 'pointer' }}
                                   >
-                                    {OVERVIEW_REPORT_TIME_MODES.map(m => (
+                                    {REPORT_TIME_MODES.map(m => (
                                       <option key={m.value} value={m.value}>{m.label}</option>
                                     ))}
                                   </select>
@@ -1110,7 +1110,7 @@ const ConfigManager = () => {
             </table>
           </div>
           <p className="hint" style={{ marginTop: '0.5rem', fontSize: '0.78rem', color: '#64748b' }}>
-            * Với "Báo cáo tài chính tổng hợp" và "Thống Kê Chi Tiết Ví": chọn "Tùy chỉnh thời gian" để người dùng tự chọn khoảng ngày, hoặc "Chỉ coi hôm nay" để chỉ hiển thị số liệu hôm nay.
+            * Với các mục có cấu hình thời gian ("Báo cáo tài chính tổng hợp", "Thống Kê Chi Tiết Ví" và các mục trong "Quản lý thu chi"): chọn "Tùy chỉnh thời gian" để người dùng tự chọn khoảng ngày, hoặc "Chỉ hôm nay" để chỉ hiển thị số liệu hôm nay.
           </p>
         </section>
         <TruTienAnModal

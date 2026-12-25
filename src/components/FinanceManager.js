@@ -469,6 +469,15 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
    const [searchTerm, setSearchTerm] = useState('');
 
    const [dateFilter, setDateFilter] = useState('this_month');
+   const reportTimeMode = useMemo(() => {
+      const role = currentUser?.role;
+      if (!role) return 'today';
+      if (role === 'Quản lý' || role === 'Hiệu trưởng') return 'custom';
+      const rolePerm = config?.phanquyenrole?.[role];
+      if (!rolePerm) return 'today';
+      if (rolePerm.full) return 'custom';
+      return rolePerm.overviewReportModes?.[activeSubTab] === 'custom' ? 'custom' : 'today';
+   }, [config, currentUser, activeSubTab]);
    const [customDateRange, setCustomDateRange] = useState({ start: '', end: '' });
    const [activeDateRangeStr, setActiveDateRangeStr] = useState('');
    const [hinhThucFilter, setHinhThucFilter] = useState('');
@@ -1137,9 +1146,10 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
 
    const getDateRange = useCallback(() => {
       const today = new Date();
+      const effectiveDateFilter = reportTimeMode === 'today' ? 'today' : dateFilter;
       let startObj, endObj;
 
-      switch (dateFilter) {
+      switch (effectiveDateFilter) {
          case 'today':
             startObj = new Date(today); endObj = new Date(today); break;
          case 'yesterday':
@@ -1189,7 +1199,7 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
          startObj,
          endObj
       };
-   }, [dateFilter, customDateRange]);
+   }, [dateFilter, customDateRange, reportTimeMode]);
 
    const fetchData = useCallback(async () => {
       setLoading(true);
@@ -2432,6 +2442,10 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                      <span className="fm-date-range-display" style={{ fontSize: '0.88rem', color: '#0f766e', fontWeight: 600, background: '#f0fdfa', padding: '0.4rem 0.85rem', borderRadius: '8px', border: '1px solid #14b8a6', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                         <Clock size={16} /> Dòng tiền tương lai (Toàn bộ thời gian - Không lọc theo ngày)
                      </span>
+                  ) : reportTimeMode === 'today' ? (
+                     <span className="fm-date-range-display" style={{ fontSize: '0.9rem', color: '#0f766e', fontWeight: 600, background: '#f0fdfa', padding: '0.4rem 0.85rem', borderRadius: '8px', border: '1px solid #14b8a6', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <Clock size={16} /> Hôm nay
+                     </span>
                   ) : (
                      <>
                         <div className="fm-date-filter">
@@ -2478,7 +2492,7 @@ export default function FinanceManager({ activeSubTab, setActiveSubTab, currentU
                      </select>
                   </div>
                </div>
-               {dateFilter === 'custom' && activeSubTab !== 'doanhthudukien' && (
+               {reportTimeMode !== 'today' && dateFilter === 'custom' && activeSubTab !== 'doanhthudukien' && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', background: '#f8fafc', padding: '10px', borderRadius: '8px', border: '1px solid #e2e8f0', width: 'fit-content' }}>
                      <label style={{ fontSize: '0.9rem', fontWeight: 600, color: '#475569' }}>Từ:</label>
                      <input type="date" value={customDateRange.start} onChange={e => setCustomDateRange({ ...customDateRange, start: e.target.value })} style={{ padding: '0.4rem 0.6rem', borderRadius: '6px', border: '1px solid #cbd5e1' }} />
