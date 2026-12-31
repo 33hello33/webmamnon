@@ -141,6 +141,37 @@ const calculateConsecutiveLeave = (attendance) => {
   return groups;
 };
 
+const computeAttendanceSummary = (records) => {
+  const normalizeStatus = (st) => (st || '').trim().toLowerCase();
+  const uniqueDayRecords = Array.from(new Map((records || []).map(r => [r.ngay, r])).values());
+
+  const coMat = uniqueDayRecords.filter(r => normalizeStatus(r.trangthai).includes('có mặt')).length;
+  const nghiPhep = uniqueDayRecords.filter(r => {
+    const sStatus = normalizeStatus(r.trangthai);
+    return sStatus.includes('nghỉ phép') && !sStatus.includes('không');
+  }).length;
+  const nghiKP = uniqueDayRecords.filter(r => normalizeStatus(r.trangthai).includes('không phép')).length;
+
+  const consecutiveGroups = calculateConsecutiveLeave(records);
+  const maxConsecutive = consecutiveGroups.length > 0 ? Math.max(...consecutiveGroups.map(g => g.length)) : 0;
+
+  return { coMat, nghiPhep, nghiKP, maxConsecutive, soNgayNghi: nghiPhep + nghiKP };
+};
+
+const parseDateOnly = (dStr) => {
+  if (!dStr) return new Date(NaN);
+  const m = String(dStr).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+  return new Date(dStr);
+};
+
+const toLocalISODate = (d) => {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
 export default function ClassManager({ students, showMessage, fetchStudents }) {
   const { config } = useConfig();
   const walletsConfig = React.useMemo(() => (config ? [
@@ -195,6 +226,7 @@ export default function ClassManager({ students, showMessage, fetchStudents }) {
   });
   const [batchAttendance, setBatchAttendance] = useState([]);
   const [batchStudentsData, setBatchStudentsData] = useState([]);
+  const batchStatsReqRef = useRef(0);
   const [isGenerating, setIsGenerating] = useState(false);
   const [noticesToPrint, setNoticesToPrint] = useState([]);
   const [batchMode, setBatchMode] = useState('export'); // 'export' | 'print'
@@ -681,15 +713,15 @@ export default function ClassManager({ students, showMessage, fetchStudents }) {
     });
   };
 
-  const handleBatchNoticeFieldChange = (field, val) => {
+  const buildBatchNoticeUpdate = (base, field, val) => {
     let cleanVal = val;
     if (field === 'giamHocphi' || field === 'soLuong') {
       cleanVal = parseFormattedNumber(val);
     }
-    let newNotice = { ...batchNoticeData, [field]: cleanVal };
+    const newNotice = { ...base, [field]: cleanVal };
 
     if (field === 'hocPhiOpt') {
-      const qtyMatch = String(val).match(/(?:^|[^0-9])(\d+)\s*(?:buổi|tháng)/i);
+      const qtyMatch = String(val).match(/(?:^|[^0-9])(\d+)\s*(?:buổi|tháng|khóa|tuần)/i);
       if (qtyMatch && qtyMatch[1]) {
         newNotice.soLuong = parseInt(qtyMatch[1], 10);
       }
@@ -703,10 +735,10 @@ export default function ClassManager({ students, showMessage, fetchStudents }) {
     if (field === 'loaiDong' || field === 'soLuong' || field === 'ngayBatDau' || field === 'hocPhiOpt') {
       const unit = (newNotice.loaiDong || '').toLowerCase().trim();
       if (unit.includes('tháng') || unit.includes('khóa')) {
-        const startD = new Date(newNotice.ngayBatDau);
+        const startD = parseDateOnly(newNotice.ngayBatDau);
         if (!isNaN(startD.getTime())) {
           startD.setMonth(startD.getMonth() + (parseInt(newNotice.soLuong) || 1));
-          newNotice.ngayKetThuc = startD.toISOString().split('T')[0];
+          newNotice.ngayKetThuc = toLocalISODate(startD);
         }
       } else if (unit.includes('buổi') && newNotice.ngayBatDau && newNotice.soLuong && selectedClass?.thoigianbieu) {
         const activeDays = parseScheduleDays(selectedClass.thoigianbieu);
@@ -714,95 +746,112 @@ export default function ClassManager({ students, showMessage, fetchStudents }) {
           newNotice.ngayKetThuc = calculateEndDateBySessions(newNotice.ngayBatDau, parseInt(newNotice.soLuong) || 1, activeDays);
         }
       } else if (unit.includes('tuần') && newNotice.ngayBatDau && newNotice.soLuong) {
-        const startD = new Date(newNotice.ngayBatDau);
+        const startD = parseDateOnly(newNotice.ngayBatDau);
         if (!isNaN(startD.getTime())) {
           startD.setDate(startD.getDate() + (parseInt(newNotice.soLuong) || 1) * 7);
-          newNotice.ngayKetThuc = startD.toISOString().split('T')[0];
+          newNotice.ngayKetThuc = toLocalISODate(startD);
         }
       }
     }
-    setBatchNoticeData(newNotice);
+    return newNotice;
   };
 
-  const handleBatchMonthChange = (offset) => {
-    const current = new Date(batchNoticeData.ngayBatDau);
-    if (isNaN(current.getTime())) return;
-    current.setMonth(current.getMonth() + offset);
-    current.setDate(1);
-    const startStr = current.toISOString().split('T')[0];
-    handleBatchNoticeFieldChange('ngayBatDau', startStr);
+  const handleBatchNoticeFieldChange = (field, val) => {
+    setBatchNoticeData(buildBatchNoticeUpdate(batchNoticeData, field, val));
+  };
 
-    // Also update stats range to the month prior to the new start date
+  const refreshBatchStudentStats = async (notice) => {
+    const statsStart = notice?.statsStart;
+    const statsEnd = notice?.statsEnd;
+    const studentIds = (batchStudentsData || []).map(s => s.mahv);
+    if (!statsStart || !statsEnd || statsStart > statsEnd || studentIds.length === 0) return;
+
+    const reqId = ++batchStatsReqRef.current;
+    try {
+      const { data: attData, error } = await supabase
+        .from('tbl_diemdanh')
+        .select('*')
+        .in('mahv', studentIds)
+        .gte('ngay', statsStart)
+        .lte('ngay', statsEnd)
+        .order('id', { ascending: true });
+      if (error) throw error;
+      if (reqId !== batchStatsReqRef.current) return;
+
+      const attendance = attData || [];
+      setBatchAttendance(prev => {
+        const map = new Map();
+        [...(prev || []), ...attendance].forEach(r => {
+          const key = (r.id !== undefined && r.id !== null) ? `id:${r.id}` : `${r.mahv}|${r.ngay}`;
+          map.set(key, r);
+        });
+        return Array.from(map.values());
+      });
+
+      const trutiennghi_val = parseInt(String(config?.trutiennghi || '0').replace(/\D/g, '')) || 0;
+      let thresholdCfg = { songaynghilientiep: 7, phantramgiam: 50 };
+      if (config?.nghilientiep) {
+        try {
+          thresholdCfg = typeof config.nghilientiep === 'string' ? JSON.parse(config.nghilientiep) : config.nghilientiep;
+        } catch (e) { /* keep defaults */ }
+      }
+      const threshold = thresholdCfg.songaynghilientiep || 7;
+      const unit = String(notice.loaiDong || '').toLowerCase();
+      const isMonthly = unit.includes('tháng') || unit.includes('khóa');
+      const workingDays = calculateWorkingDaysInMonth(notice.ngayBatDau);
+
+      setBatchStudentsData(prev => (prev || []).map(item => {
+        const stAttendance = attendance.filter(a => a.mahv === item.mahv && a.ngay >= statsStart && a.ngay <= statsEnd);
+        const summary = computeAttendanceSummary(stAttendance);
+
+        const dailyMealFee = item.selectedTienAnTier ? item.selectedTienAnTier.val : 0;
+        const newTruTienAn = isMonthly ? summary.nghiPhep * dailyMealFee : 0;
+        const newTruTuition = summary.maxConsecutive >= threshold ? summary.maxConsecutive * trutiennghi_val : 0;
+        const newMonthlyMealFee = isMonthly ? workingDays * dailyMealFee : 0;
+
+        const hp = parseInt(item.hocphi || 0);
+        const ghp = parseInt(item.giamhocphi || 0);
+        const nc = parseInt(item.nocu || 0);
+        const ptValue = Array.isArray(item.phuthu) ? item.phuthu.reduce((sum, p) => sum + (parseInt(p.amount) || 0), 0) : 0;
+
+        return {
+          ...item,
+          ...summary,
+          tienan: newMonthlyMealFee,
+          trutienan: newTruTienAn,
+          trutiennghi: newTruTuition,
+          tongcong: Math.max(0, hp + newMonthlyMealFee + nc + ptValue - ghp - newTruTienAn - newTruTuition)
+        };
+      }));
+    } catch (err) {
+      console.error('Lỗi tải thống kê điểm danh:', err);
+    }
+  };
+
+  const handleBatchMonthChange = async (offset) => {
+    const current = parseDateOnly(batchNoticeData.ngayBatDau);
+    if (isNaN(current.getTime())) return;
+    current.setDate(1);
+    current.setMonth(current.getMonth() + offset);
+    const startStr = toLocalISODate(current);
+
+    let nextNotice = buildBatchNoticeUpdate(batchNoticeData, 'ngayBatDau', startStr);
+    // Stats range follows the month prior to the new notice month
     const prevMonthFirst = new Date(current.getFullYear(), current.getMonth() - 1, 1);
     const prevMonthLast = new Date(current.getFullYear(), current.getMonth(), 0);
-    const toLocalISO = (d) => {
-      const year = d.getFullYear();
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${year}-${month}-${day}`;
+    nextNotice = {
+      ...nextNotice,
+      statsStart: toLocalISODate(prevMonthFirst),
+      statsEnd: toLocalISODate(prevMonthLast)
     };
-    setBatchNoticeData(prev => ({
-      ...prev,
-      statsStart: toLocalISO(prevMonthFirst),
-      statsEnd: toLocalISO(prevMonthLast)
-    }));
+    setBatchNoticeData(nextNotice);
+    await refreshBatchStudentStats(nextNotice);
   };
 
   const handleUpdateStatsRange = async (field, val) => {
     const newData = { ...batchNoticeData, [field]: val };
     setBatchNoticeData(newData);
-
-    const studentIds = batchStudentsData.map(s => s.mahv);
-    if (studentIds.length === 0) return;
-
-    // Recalculate stats for everyone using the new range
-    setBatchStudentsData(prev => prev.map(item => {
-      const stAttendance = batchAttendance.filter(a => a.mahv === item.mahv && a.ngay >= newData.statsStart && a.ngay <= newData.statsEnd);
-      const normalizeStatus = (st) => (st || '').trim().toLowerCase();
-      const uniqueDayRecords = Array.from(new Map(stAttendance.map(r => [r.ngay, r])).values());
-
-      const coMat = uniqueDayRecords.filter(r => normalizeStatus(r.trangthai).includes('có mặt')).length;
-      const nghiPhep = uniqueDayRecords.filter(r => {
-        const sStatus = normalizeStatus(r.trangthai);
-        return sStatus.includes('nghỉ phép') && !sStatus.includes('không');
-      }).length;
-      const nghiKP = uniqueDayRecords.filter(r => normalizeStatus(r.trangthai).includes('không phép')).length;
-
-      const consecutiveGroups = calculateConsecutiveLeave(stAttendance);
-      const maxConsecutive = consecutiveGroups.length > 0 ? Math.max(...consecutiveGroups.map(g => g.length)) : 0;
-      
-      const dailyMealFee = item.selectedTienAnTier ? item.selectedTienAnTier.val : 0;
-      const trutiennghi_val = parseInt(String(config?.trutiennghi || '0').replace(/\D/g, '')) || 0;
-      
-      const isMonthly = (batchNoticeData.loaiDong.toLowerCase().includes('tháng') || batchNoticeData.loaiDong.toLowerCase().includes('khóa'));
-      const newTruTienAn = isMonthly ? nghiPhep * dailyMealFee : 0;
-      let newTruTuition = 0;
-      const thresholdCfg = (config?.nghilientiep ? (typeof config.nghilientiep === 'string' ? JSON.parse(config.nghilientiep) : config.nghilientiep) : { songaynghilientiep: 7, phantramgiam: 50 });
-      if (maxConsecutive >= (thresholdCfg.songaynghilientiep || 7)) {
-        newTruTuition = maxConsecutive * trutiennghi_val;
-      }
-
-      const workingDays = calculateWorkingDaysInMonth(batchNoticeData.ngayBatDau);
-      const newMonthlyMealFee = isMonthly ? workingDays * dailyMealFee : 0;
-      const hp = parseInt(item.hocphi || 0);
-      const ta = newMonthlyMealFee;
-      const ghp = parseInt(item.giamhocphi || 0);
-      const nc = parseInt(item.nocu || 0);
-      const ptValue = Array.isArray(item.phuthu) ? item.phuthu.reduce((sum, p) => sum + (parseInt(p.amount) || 0), 0) : 0;
-      
-      return {
-        ...item,
-        coMat,
-        nghiPhep,
-        nghiKP,
-        maxConsecutive,
-        soNgayNghi: nghiPhep + nghiKP,
-        tienan: ta,
-        trutienan: newTruTienAn,
-        trutiennghi: newTruTuition,
-        tongcong: Math.max(0, hp + ta + nc + ptValue - ghp - newTruTienAn - newTruTuition)
-      };
-    }));
+    await refreshBatchStudentStats(newData);
   };
 
   const handleApplyBatchNotice = () => {
